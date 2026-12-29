@@ -94,11 +94,11 @@ jobs:
           - captain-app
 
     if: >-
-      (github.event_name == 'workflow_dispatch' && (inputs.app == 'both' || inputs.app == matrix.app)) ||
+      github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && (
         startsWith(github.ref_name, 'mobile-v') ||
-        (matrix.app == 'customer-app' && startsWith(github.ref_name, 'customer-v')) ||
-        (matrix.app == 'captain-app' && startsWith(github.ref_name, 'captain-v'))
+        startsWith(github.ref_name, 'customer-v') ||
+        startsWith(github.ref_name, 'captain-v')
       ))
 
     env:
