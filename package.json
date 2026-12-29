@@ -1,0 +1,23 @@
+{
+  "name": "ekride",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ekride multi-service mobility, parcel, and mini-truck logistics monorepo",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @ekride/api dev",
+    "dev:admin": "pnpm --filter @ekride/admin dev",
+    "dev:customer": "pnpm --filter @ekride/customer-app start",
+    "dev:captain": "pnpm --filter @ekride/captain-app start",
+    "build": "pnpm --filter @ekride/shared build && pnpm -r --if-present build",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm --filter @ekride/shared build && pnpm -r --if-present typecheck",
+    "clean": "pnpm -r --if-present clean"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Ekride Captain",
+    "slug": "ekride-captain",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "ekride-captain",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#064E3B"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.ekride.captain",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Ekride Captain uses your location while on duty to match nearby ride, parcel, and truck requests and share live trip tracking with customers."
+      }
+    },
+    "android": {
+      "package": "com.ekride.captain",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#064E3B"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Ekride Captain to access your location while on duty for request matching and live trip updates."
+        }
+      ]
+    ]
+  }
+}

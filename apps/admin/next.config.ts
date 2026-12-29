@@ -1,0 +1,52 @@
+import type { NextConfig } from 'next';
+
+function extractOrigin(rawUrl: string | undefined, fallback: string): string {
+  try {
+    return new URL(rawUrl || fallback).origin;
+  } catch {
+    return fallback;
+  }
+}
+
+const apiHttpOrigin = extractOrigin(
+  process.env.NEXT_PUBLIC_API_URL,
+  'http://localhost:4000'
+);
+const apiWsOrigin = extractOrigin(
+  process.env.NEXT_PUBLIC_WS_URL ||
+    apiHttpOrigin.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://'),
+  'ws://localhost:4000'
+);
+
+const cspHeader = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://lh3.googleusercontent.com",
+  "font-src 'self' data:",
+  `connect-src 'self' ${apiHttpOrigin} ${apiWsOrigin} https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
+  "frame-src 'self' https://ardent-mark-dlhpf.firebaseapp.com https://accounts.google.com",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+const nextConfig: NextConfig = {
+  reactStrictMode: true,
+  transpilePackages: ['@ekride/shared'],
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Content-Security-Policy', value: cspHeader },
+        ],
+      },
+    ];
+  },
+};
+
+export default nextConfig;

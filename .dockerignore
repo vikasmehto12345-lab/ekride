@@ -1,0 +1,58 @@
+# Version control & CI
+.git
+.gitignore
+.github
+
+# Dependencies & build outputs
+**/node_modules
+.pnpm-store
+**/.next
+**/dist
+**/build
+**/out
+**/*.tsbuildinfo
+.turbo
+
+# Secrets & environment files (never bake secrets into Docker images)
+.env
+.env.*
+!.env.example
+*.pem
+*service-account*.json
+*-firebase-adminsdk-*.json
+google-services.json
+GoogleService-Info.plist
+
+# Mobile local caches & signing artifacts
+.expo
+.expo-shared
+web-build
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+*.ipa
+*.aab
+*.apk
+
+# Local databases, uploads & logs
+data
+uploads
+*.db
+*.sqlite
+*.sqlite*
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+coverage
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+
+# Documentation
+docs
+README.md

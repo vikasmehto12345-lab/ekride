@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment & Secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+AuthKey_*.p8
+*service-account*.json
+*-firebase-adminsdk-*.json
+google-services.json
+GoogleService-Info.plist
+
+# Build & TypeScript outputs
+dist/
+build/
+out/
+.next/
+*.tsbuildinfo
+
+# Expo & Mobile native signing artifacts
+.expo/
+.expo-shared/
+web-build/
+apps/*/android/
+apps/*/ios/
+apps/*/dist-android/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+*.ipa
+*.aab
+*.apk
+
+# Local storage & databases
+uploads/
+data/
+*.db
+*.sqlite
+*.sqlite*
+
+# Logs, coverage & OS files
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+coverage/
+.DS_Store
+Thumbs.db

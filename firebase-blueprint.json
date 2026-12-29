@@ -1,0 +1,84 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Ekride user account profile linked to Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 255 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 24 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "BookingSummary": {
+      "title": "BookingSummary",
+      "description": "Ekride ride, parcel, or truck booking synced to Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "bookingCode": { "type": "string", "maxLength": 24 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "captainUserId": { "type": "string", "maxLength": 128 },
+        "serviceType": { "type": "string", "maxLength": 20 },
+        "vehicleType": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "maxLength": 24 },
+        "city": { "type": "string", "maxLength": 80 },
+        "estimatedFare": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "bookingCode", "ownerId", "serviceType", "status", "city", "estimatedFare", "updatedAt"]
+    },
+    "CaptainSummary": {
+      "title": "CaptainSummary",
+      "description": "Ekride captain status and live location",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "city": { "type": "string", "maxLength": 80 },
+        "vehicleType": { "type": "string", "maxLength": 32 },
+        "kycStatus": { "type": "string", "maxLength": 24 },
+        "isOnline": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "city", "vehicleType", "kycStatus", "isOnline", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer or captain support ticket",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "ticketCode": { "type": "string", "maxLength": 24 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 24 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ticketCode", "ownerId", "category", "status", "subject", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private user profile documents owned by Firebase Auth UID"
+    },
+    "/bookings/{bookingId}": {
+      "schema": "BookingSummary",
+      "description": "Server-managed booking records readable by owner, assigned captain, or admin"
+    },
+    "/captains/{captainId}": {
+      "schema": "CaptainSummary",
+      "description": "Server-managed captain records readable by owner or admin"
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": "SupportTicket",
+      "description": "Support tickets readable by owner or admin"
+    }
+  }
+}
