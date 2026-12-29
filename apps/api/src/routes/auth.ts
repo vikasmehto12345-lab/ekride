@@ -168,8 +168,6 @@ export function createAuthRouter(ctx: AppContext): Router {
         channel: 'sms' | 'whatsapp';
         expiresInSeconds: number;
         whatsappDispatched?: boolean;
-        whatsappDeepLink?: string;
-        whatsappOtp?: string;
         devOtp?: string;
       } = {
         sent: true,
@@ -178,13 +176,13 @@ export function createAuthRouter(ctx: AppContext): Router {
       };
 
       if (channel === 'whatsapp') {
-        responseData.whatsappDispatched = whatsappDispatched;
-        responseData.whatsappDeepLink = `https://wa.me/${fullDigits}?text=${encodeURIComponent(
-          `Your Ekride login OTP is ${otpCode}`
-        )}`;
-        if (!whatsappDispatched) {
-          responseData.whatsappOtp = otpCode;
+        if (!whatsappDispatched && !ctx.config.isLocalDev) {
+          throw badRequest(
+            'WhatsApp OTP service is not configured on the server yet. Please use Continue with Google or configure WhatsApp Cloud API.',
+            'WHATSAPP_NOT_CONFIGURED'
+          );
         }
+        responseData.whatsappDispatched = whatsappDispatched;
       }
 
       if (ctx.config.isLocalDev) {
@@ -195,7 +193,7 @@ export function createAuthRouter(ctx: AppContext): Router {
         res,
         responseData,
         200,
-        channel === 'whatsapp' ? 'WhatsApp OTP ready' : 'OTP dispatched successfully'
+        channel === 'whatsapp' ? 'WhatsApp OTP sent' : 'OTP dispatched successfully'
       );
     })
   );

@@ -48,34 +48,95 @@ function extractCity(address: Record<string, string> | undefined, fallback = 'In
   );
 }
 
+async function searchPlacesPhoton(query: string): Promise<PlaceSuggestion[]> {
+  try {
+    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=6`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      features?: Array<{
+        geometry?: { coordinates?: [number, number] };
+        properties?: {
+          name?: string;
+          street?: string;
+          city?: string;
+          district?: string;
+          county?: string;
+          state?: string;
+          country?: string;
+        };
+      }>;
+    };
+    const results: PlaceSuggestion[] = [];
+    for (const f of data.features ?? []) {
+      const coords = f.geometry?.coordinates;
+      if (!coords || coords.length < 2) continue;
+      const lng = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const p = f.properties ?? {};
+      const city = p.city || p.district || p.county || p.state || 'India';
+      const shortName =
+        [p.name, p.street, city].filter(Boolean).slice(0, 2).join(', ') ||
+        `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      const displayName =
+        [p.name, p.street, p.city, p.state, p.country].filter(Boolean).join(', ') || shortName;
+      results.push({ displayName, shortName, city, lat, lng });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function searchPlaces(query: string): Promise<PlaceSuggestion[]> {
   const trimmed = query.trim();
   if (trimmed.length < 3) return [];
-  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&limit=6&q=${encodeURIComponent(
-    trimmed
-  )}`;
-  const res = await fetch(url, { headers: DEFAULT_HEADERS });
-  if (!res.ok) return [];
-  const items = (await res.json()) as Array<{
-    display_name: string;
-    lat: string;
-    lon: string;
-    name?: string;
-    address?: Record<string, string>;
-  }>;
-  return items.map((item) => ({
-    displayName: item.display_name,
-    shortName:
-      item.name ||
-      item.display_name
-        .split(',')
-        .slice(0, 2)
-        .join(',')
-        .trim(),
-    city: extractCity(item.address),
-    lat: Number(item.lat),
-    lng: Number(item.lon),
-  }));
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&limit=6&q=${encodeURIComponent(
+      trimmed
+    )}`;
+    const res = await fetch(url, { headers: DEFAULT_HEADERS });
+    if (res.ok) {
+      const text = await res.text();
+      const items = JSON.parse(text) as Array<{
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+        name?: string;
+        address?: Record<string, string>;
+      }>;
+      if (Array.isArray(items) && items.length > 0) {
+        const mapped = items
+          .map((item) => {
+            const lat = Number(item.lat);
+            const lng = Number(item.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const displayName = item.display_name || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+            return {
+              displayName,
+              shortName:
+                item.name ||
+                displayName
+                  .split(',')
+                  .slice(0, 2)
+                  .join(',')
+                  .trim(),
+              city: extractCity(item.address),
+              lat,
+              lng,
+            };
+          })
+          .filter((v): v is PlaceSuggestion => v !== null);
+        if (mapped.length > 0) return mapped;
+      }
+    }
+  } catch {
+    // Fall through to Photon fallback
+  }
+
+  return searchPlacesPhoton(trimmed);
 }
 
 export async function reverseGeocode(
@@ -88,7 +149,8 @@ export async function reverseGeocode(
     if (!res.ok) {
       return { address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, city: 'India' };
     }
-    const data = (await res.json()) as {
+    const text = await res.text();
+    const data = JSON.parse(text) as {
       display_name?: string;
       address?: Record<string, string>;
     };

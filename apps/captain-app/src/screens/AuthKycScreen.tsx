@@ -80,7 +80,6 @@ export function AuthKycScreen({
   const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
   const [resendSeconds, setResendSeconds] = useState(0);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [whatsappDeepLink, setWhatsappDeepLink] = useState<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(20)).current;
@@ -125,7 +124,6 @@ export function AuthKycScreen({
   const handleSendOtp = async () => {
     setError(null);
     setInfoMessage(null);
-    setWhatsappDeepLink(null);
 
     const parsed = sendOtpSchema.safeParse({
       countryCode: countryCode.trim(),
@@ -141,30 +139,14 @@ export function AuthKycScreen({
 
     setLoading(true);
     try {
-      const res = await sendOtp(parsed.data);
+      await sendOtp(parsed.data);
       setAuthStep('otp');
       setResendSeconds(30);
-      if (res.whatsappDeepLink) {
-        setWhatsappDeepLink(res.whatsappDeepLink);
-      }
-      if (channel === 'whatsapp') {
-        if (res.whatsappDispatched) {
-          setInfoMessage(`WhatsApp OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`);
-        } else if (res.whatsappOtp || res.devOtp) {
-          const code = res.whatsappOtp ?? res.devOtp;
-          setInfoMessage(
-            `WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}: ${code}`
-          );
-        } else {
-          setInfoMessage(`WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}`);
-        }
-      } else {
-        setInfoMessage(
-          res.devOtp
-            ? `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone} (Dev OTP: ${res.devOtp})`
-            : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`
-        );
-      }
+      setInfoMessage(
+        channel === 'whatsapp'
+          ? `OTP sent to your WhatsApp number (${parsed.data.countryCode} ${parsed.data.phone}).`
+          : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}.`
+      );
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to send OTP');
     } finally {
@@ -378,15 +360,6 @@ export function AuthKycScreen({
               {infoMessage ? (
                 <View style={styles.infoBanner}>
                   <Text style={styles.infoText}>{infoMessage}</Text>
-                  {whatsappDeepLink ? (
-                    <TouchableOpacity
-                      style={styles.waOpenBtn}
-                      onPress={() => void Linking.openURL(whatsappDeepLink)}
-                    >
-                      <MessageCircle size={14} color="#FFFFFF" />
-                      <Text style={styles.waOpenBtnText}>Open in WhatsApp</Text>
-                    </TouchableOpacity>
-                  ) : null}
                 </View>
               ) : null}
 
@@ -484,7 +457,6 @@ export function AuthKycScreen({
                         setAuthStep('phone');
                         setOtp('');
                         setError(null);
-                        setWhatsappDeepLink(null);
                       }}
                     >
                       <Text style={styles.linkText}>Change Number</Text>

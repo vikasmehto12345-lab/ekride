@@ -48,7 +48,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [whatsappDeepLink, setWhatsappDeepLink] = useState<string | null>(null);
   const [resendSeconds, setResendSeconds] = useState(0);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -72,7 +71,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const handleSendOtp = async () => {
     setError(null);
     setInfoMessage(null);
-    setWhatsappDeepLink(null);
 
     const parsed = sendOtpSchema.safeParse({
       countryCode: countryCode.trim(),
@@ -88,30 +86,14 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
     setLoading(true);
     try {
-      const res = await sendOtp(parsed.data);
+      await sendOtp(parsed.data);
       setStep('otp');
       setResendSeconds(30);
-      if (res.whatsappDeepLink) {
-        setWhatsappDeepLink(res.whatsappDeepLink);
-      }
-      if (channel === 'whatsapp') {
-        if (res.whatsappDispatched) {
-          setInfoMessage(`WhatsApp OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`);
-        } else if (res.whatsappOtp || res.devOtp) {
-          const code = res.whatsappOtp ?? res.devOtp;
-          setInfoMessage(
-            `WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}: ${code}`
-          );
-        } else {
-          setInfoMessage(`WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}`);
-        }
-      } else {
-        setInfoMessage(
-          res.devOtp
-            ? `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone} (Dev OTP: ${res.devOtp})`
-            : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`
-        );
-      }
+      setInfoMessage(
+        channel === 'whatsapp'
+          ? `OTP sent to your WhatsApp number (${parsed.data.countryCode} ${parsed.data.phone}).`
+          : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}.`
+      );
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to send OTP');
     } finally {
@@ -288,15 +270,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           {infoMessage ? (
             <View style={styles.infoBanner}>
               <Text style={styles.infoText}>{infoMessage}</Text>
-              {whatsappDeepLink ? (
-                <TouchableOpacity
-                  style={styles.waOpenBtn}
-                  onPress={() => void Linking.openURL(whatsappDeepLink)}
-                >
-                  <MessageCircle size={14} color="#FFFFFF" />
-                  <Text style={styles.waOpenBtnText}>Open in WhatsApp</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           ) : null}
 
@@ -394,7 +367,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                     setStep('phone');
                     setOtp('');
                     setError(null);
-                    setWhatsappDeepLink(null);
                   }}
                 >
                   <Text style={styles.linkText}>Change Number</Text>

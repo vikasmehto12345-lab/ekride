@@ -23,6 +23,7 @@ import { AuthScreen } from './src/screens/AuthScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LiveTrackingScreen } from './src/screens/LiveTrackingScreen';
 import { HistoryWalletScreen } from './src/screens/HistoryWalletScreen';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 
 type TabRoute = 'home' | 'tracking' | 'history';
 
@@ -121,22 +122,24 @@ export default function App() {
 
       {/* Main Content */}
       <View style={styles.content}>
-        {activeTab === 'home' ? (
-          <HomeScreen
-            userPhone={user.phone}
-            userName={user.fullName}
-            onBookingCreated={handleBookingCreated}
-          />
-        ) : activeTab === 'tracking' ? (
-          <LiveTrackingScreen
-            booking={activeBooking}
-            initialCandidates={matchedCandidates}
-            onBookingUpdated={setActiveBooking}
-            onGoHome={() => setActiveTab('home')}
-          />
-        ) : (
-          <HistoryWalletScreen onSelectBooking={handleSelectBookingFromHistory} />
-        )}
+        <ErrorBoundary>
+          {activeTab === 'home' ? (
+            <HomeScreen
+              userPhone={user.phone}
+              userName={user.fullName}
+              onBookingCreated={handleBookingCreated}
+            />
+          ) : activeTab === 'tracking' ? (
+            <LiveTrackingScreen
+              booking={activeBooking}
+              initialCandidates={matchedCandidates}
+              onBookingUpdated={setActiveBooking}
+              onGoHome={() => setActiveTab('home')}
+            />
+          ) : (
+            <HistoryWalletScreen onSelectBooking={handleSelectBookingFromHistory} />
+          )}
+        </ErrorBoundary>
       </View>
 
       {/* Bottom Tab Bar */}

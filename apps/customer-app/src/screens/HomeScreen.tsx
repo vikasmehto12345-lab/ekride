@@ -2,15 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
-  LayoutAnimation,
-  Platform,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   TouchableOpacity,
-  UIManager,
   View,
 } from 'react-native';
 import * as Location from 'expo-location';
@@ -63,10 +60,6 @@ import {
   searchPlaces,
   type PlaceSuggestion,
 } from '../services/geo';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 interface HomeScreenProps {
   userPhone?: string;
@@ -423,43 +416,82 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
     return () => clearTimeout(timer);
   }, [pickupLat, pickupLng, dropLat, dropLng, serviceType, vehicleType, helperCount, farePulseAnim]);
 
+  const placeSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [dropSuggestions, setDropSuggestions] = useState<PlaceSuggestion[]>([]);
+
+  useEffect(() => {
+    return () => {
+      if (placeSearchTimerRef.current) clearTimeout(placeSearchTimerRef.current);
+    };
+  }, []);
+
   const handleMapTap = async (point: { lat: number; lng: number }) => {
     if (mapSelectionMode === 'view') return;
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     const target = mapSelectionMode;
-    const geo = await reverseGeocode(point.lat, point.lng);
-    if (target === 'pickup') {
-      setPickupLat(point.lat.toFixed(6));
-      setPickupLng(point.lng.toFixed(6));
-      setPickupAddress(geo.address);
-      if (geo.city && geo.city !== 'India') setCity(geo.city);
-      setStatusMessage(`Pickup pinned: ${geo.address}`);
-    } else {
-      setDropLat(point.lat.toFixed(6));
-      setDropLng(point.lng.toFixed(6));
-      setDropAddress(geo.address);
-      setStatusMessage(`Drop pinned: ${geo.address}`);
+    try {
+      const geo = await reverseGeocode(point.lat, point.lng);
+      if (target === 'pickup') {
+        setPickupLat(point.lat.toFixed(6));
+        setPickupLng(point.lng.toFixed(6));
+        setPickupAddress(geo.address);
+        if (geo.city && geo.city !== 'India') setCity(geo.city);
+        setStatusMessage(`Pickup pinned: ${geo.address}`);
+      } else {
+        setDropLat(point.lat.toFixed(6));
+        setDropLng(point.lng.toFixed(6));
+        setDropAddress(geo.address);
+        setDropSuggestions([]);
+        setStatusMessage(`Drop pinned: ${geo.address}`);
+      }
+    } catch {
+      // ignore reverse geocode errors
     }
   };
 
-  const handlePlaceSearch = async (query: string) => {
+  const handlePlaceSearch = (query: string) => {
     setPlaceQuery(query);
+    if (placeSearchTimerRef.current) clearTimeout(placeSearchTimerRef.current);
     if (query.trim().length < 3) {
       setPlaceResults([]);
+      setSearchingPlaces(false);
       return;
     }
     setSearchingPlaces(true);
-    try {
-      const results = await searchPlaces(query);
-      setPlaceResults(results);
-    } finally {
-      setSearchingPlaces(false);
-    }
+    placeSearchTimerRef.current = setTimeout(() => {
+      void (async () => {
+        try {
+          const results = await searchPlaces(query);
+          setPlaceResults(Array.isArray(results) ? results : []);
+        } catch {
+          setPlaceResults([]);
+        } finally {
+          setSearchingPlaces(false);
+        }
+      })();
+    }, 350);
   };
 
-  const applyPlaceSuggestion = (item: PlaceSuggestion) => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    const target = mapSelectionMode === 'pickup' ? 'pickup' : 'drop';
+  const handleDropAddressChange = (text: string) => {
+    setDropAddress(text);
+    if (placeSearchTimerRef.current) clearTimeout(placeSearchTimerRef.current);
+    if (text.trim().length < 3) {
+      setDropSuggestions([]);
+      return;
+    }
+    placeSearchTimerRef.current = setTimeout(() => {
+      void (async () => {
+        try {
+          const results = await searchPlaces(text);
+          setDropSuggestions(Array.isArray(results) ? results : []);
+        } catch {
+          setDropSuggestions([]);
+        }
+      })();
+    }, 400);
+  };
+
+  const applyPlaceSuggestion = (item: PlaceSuggestion, forcedTarget?: 'pickup' | 'drop') => {
+    const target = forcedTarget ?? (mapSelectionMode === 'pickup' ? 'pickup' : 'drop');
     if (target === 'pickup') {
       setPickupAddress(item.shortName);
       setPickupLat(item.lat.toFixed(6));
@@ -472,6 +504,7 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
     }
     setPlaceQuery('');
     setPlaceResults([]);
+    setDropSuggestions([]);
     setStatusMessage(`${target === 'pickup' ? 'Pickup' : 'Drop'} set to ${item.shortName}`);
   };
 
@@ -921,9 +954,30 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
           <TextInput
             style={styles.input}
             value={dropAddress}
-            onChangeText={setDropAddress}
-            placeholder="Drop destination address"
+            onChangeText={handleDropAddressChange}
+            placeholder="Drop destination address (type to search)"
           />
+          {dropSuggestions.length > 0 ? (
+            <View style={styles.searchDropdown}>
+              {dropSuggestions.map((item, idx) => (
+                <TouchableOpacity
+                  key={`drop-${item.lat}-${item.lng}-${idx}`}
+                  style={styles.searchResultItem}
+                  onPress={() => applyPlaceSuggestion(item, 'drop')}
+                >
+                  <MapPin size={14} color="#EF4444" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.searchResultTitle} numberOfLines={1}>
+                      {item.shortName}
+                    </Text>
+                    <Text style={styles.searchResultSub} numberOfLines={1}>
+                      {item.displayName}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
           <View style={styles.coordRow}>
             <TextInput
               style={[styles.input, styles.coordInput]}

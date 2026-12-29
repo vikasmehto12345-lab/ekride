@@ -35,6 +35,7 @@ export default function AdminDashboardPage() {
 
   const [dashboard, setDashboard] = useState<AdminDashboardPayload | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<DashboardTab>('operations');
   const [trackingBooking, setTrackingBooking] = useState<AdminBookingItem | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(
@@ -53,6 +54,7 @@ export default function AdminDashboardPage() {
 
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await adminApi.getDashboard();
       setDashboard(data);
@@ -61,10 +63,10 @@ export default function AdminDashboardPage() {
         await adminApi.logout();
         setSessionUser(null);
       } else {
-        notify(
-          err instanceof ApiRequestError ? err.message : 'Failed to load dashboard data',
-          'error'
-        );
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Failed to load dashboard data';
+        setLoadError(msg);
+        notify(msg, 'error');
       }
     } finally {
       setLoading(false);
@@ -399,6 +401,19 @@ export default function AdminDashboardPage() {
                 <SupportTab tickets={dashboard.tickets} onNotify={notify} />
               )}
             </>
+          ) : loadError ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-rose-200 bg-white px-6 py-16 text-center">
+              <p className="text-sm font-bold text-rose-700">Could not load Ekride control plane</p>
+              <p className="mt-1 max-w-md text-xs text-slate-500">{loadError}</p>
+              <button
+                type="button"
+                onClick={fetchDashboard}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </button>
+            </div>
           ) : (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white py-20 text-slate-500">
               <Loader2 className="mb-3 h-6 w-6 animate-spin text-emerald-700" />

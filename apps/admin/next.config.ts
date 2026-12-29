@@ -10,12 +10,12 @@ function extractOrigin(rawUrl: string | undefined, fallback: string): string {
 
 const apiHttpOrigin = extractOrigin(
   process.env.NEXT_PUBLIC_API_URL,
-  'http://localhost:4000'
+  'https://ekride-api-328117386234.asia-southeast1.run.app'
 );
 const apiWsOrigin = extractOrigin(
   process.env.NEXT_PUBLIC_WS_URL ||
     apiHttpOrigin.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://'),
-  'ws://localhost:4000'
+  'wss://ekride-api-328117386234.asia-southeast1.run.app'
 );
 
 const cspHeader = [
@@ -25,7 +25,7 @@ const cspHeader = [
   "img-src 'self' data: blob: https://lh3.googleusercontent.com",
   "font-src 'self' data:",
   `connect-src 'self' ${apiHttpOrigin} ${apiWsOrigin} https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
-  "frame-src 'self' https://ardent-mark-dlhpf.firebaseapp.com https://accounts.google.com",
+  "frame-src 'self' https://ardent-mark-dlhpf.firebaseapp.com https://accounts.google.com https://maps.google.com https://www.google.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
