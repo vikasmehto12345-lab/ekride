@@ -1143,4 +1143,108 @@ describe('@ekride/api comprehensive integration & security suite', () => {
     assert(dashRes.data.data.recentBookings.every((b: { city: string }) => b.city === 'Dalsinghsarai'));
     assert(Array.isArray(dashRes.data.data.auditLogs) && dashRes.data.data.auditLogs.length >= 2);
   });
+
+  it('Captain KYC 4-doc submit gate, Admin KYC doc view, and Sticker Ads CRUD + feed', async () => {
+    // 1. Fresh captain login cannot submit KYC until all 4 required docs are uploaded
+    const otpSend = await req('/auth/send-otp', {
+      method: 'POST',
+      body: { countryCode: '+91', phone: '9876500099', role: 'captain' },
+    });
+    assert.equal(otpSend.status, 200);
+
+    const otpVerify = await req('/auth/verify-otp', {
+      method: 'POST',
+      body: {
+        countryCode: '+91',
+        phone: '9876500099',
+        otp: otpSend.data.data.devOtp,
+        role: 'captain',
+        fullName: 'Fresh KYC Captain',
+      },
+    });
+    assert.equal(otpVerify.status, 200);
+    const freshToken = otpVerify.data.data.tokens.accessToken;
+
+    const blockedSubmit = await req('/captain/kyc/submit', {
+      method: 'POST',
+      token: freshToken,
+      body: {},
+    });
+    assert.equal(blockedSubmit.status, 400);
+    assert.equal(blockedSubmit.data.error.code, 'INCOMPLETE_KYC_DOCUMENTS');
+
+    // Upload all 4 required KYC docs
+    let lastDocId = '';
+    for (const dt of ['driving_license', 'vehicle_rc', 'aadhaar_or_id', 'profile_selfie']) {
+      const up = await req('/captain/kyc/upload', {
+        method: 'POST',
+        token: freshToken,
+        body: {
+          docType: dt,
+          docNumber: `DOC-${dt.toUpperCase()}`,
+          fileKey: `${dt}.png`,
+          mimeType: 'image/png',
+          contentBase64: VALID_PNG_BYTES.toString('base64'),
+        },
+      });
+      assert.equal(up.status, 201);
+      lastDocId = up.data.data.id;
+    }
+
+    const kycCheck = await req('/captain/kyc', { token: freshToken });
+    assert.equal(kycCheck.status, 200);
+    assert.equal(kycCheck.data.data.allRequiredUploaded, true);
+
+    const submitOk = await req('/captain/kyc/submit', {
+      method: 'POST',
+      token: freshToken,
+      body: {},
+    });
+    assert.equal(submitOk.status, 200);
+    assert.equal(submitOk.data.data.captain.kycStatus, 'under_review');
+
+    // Admin can fetch private KYC document bytes
+    const fileRes = await fetch(`${baseUrl}/captain/kyc/${lastDocId}/file`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(fileRes.status, 200);
+
+    // 2. Sticker Ads CRUD + audience feed
+    const adCreate = await req('/admin/ads/upsert', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        title: 'Dalsinghsarai Monsoon Sticker Offer',
+        subtitle: 'Get Rs 20 OFF on your first Auto ride',
+        badgeText: 'DALSINGH20',
+        promoCode: 'DALSINGH20',
+        targetAudience: 'customer',
+        city: 'Dalsinghsarai',
+        bgColor: '#1E3A8A',
+        textColor: '#FFFFFF',
+        priority: 99,
+        isActive: true,
+      },
+    });
+    assert.equal(adCreate.status, 200);
+    const adId = adCreate.data.data.id;
+
+    const feedRes = await req('/ads/active?audience=customer&city=Dalsinghsarai');
+    assert.equal(feedRes.status, 200);
+    assert(feedRes.data.data.some((a: { id: string }) => a.id === adId));
+
+    const toggleOff = await req('/admin/ads/toggle', {
+      method: 'POST',
+      token: adminToken,
+      body: { id: adId, isActive: false },
+    });
+    assert.equal(toggleOff.status, 200);
+    assert.equal(toggleOff.data.data.isActive, false);
+
+    const delRes = await req(`/admin/ads/${adId}`, {
+      method: 'DELETE',
+      token: adminToken,
+    });
+    assert.equal(delRes.status, 200);
+  });
 });

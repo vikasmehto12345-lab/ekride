@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Image,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -12,14 +12,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import * as WebBrowser from 'expo-web-browser';
 import {
   ArrowRight,
+  Camera,
   CheckCircle2,
   FileCheck,
-  KeyRound,
-  MessageCircle,
-  RefreshCw,
+  ImagePlus,
+  Send,
   ShieldCheck,
   Smartphone,
   UploadCloud,
@@ -28,20 +29,19 @@ import {
 import {
   KYC_DOC_TYPES,
   kycUploadSchema,
-  sendOtpSchema,
-  verifyOtpSchema,
   type AuthSessionResponse,
   type AuthUser,
   type CaptainKycDocument,
   type KycDocType,
+  type KycStatus,
 } from '@ekride/shared';
 import {
   ApiClientError,
   firebaseLogin,
+  getCaptainKycStatus,
   getGoogleMobileAuthUrl,
-  sendOtp,
+  submitAllKycDocuments,
   uploadKycDocument,
-  verifyOtp,
 } from '../services/api';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -53,17 +53,10 @@ interface AuthKycScreenProps {
 }
 
 const REQUIRED_KYC_DOCS: { type: KycDocType; label: string; sampleNumber: string }[] = [
-  { type: 'driving_license', label: 'Driving License', sampleNumber: 'KA01-20230012345' },
-  { type: 'vehicle_rc', label: 'Vehicle RC', sampleNumber: 'KA01AB1234' },
+  { type: 'driving_license', label: 'Driving License', sampleNumber: 'BR01-20230012345' },
+  { type: 'vehicle_rc', label: 'Vehicle RC', sampleNumber: 'BR09AB1234' },
   { type: 'aadhaar_or_id', label: 'Aadhaar / Gov ID', sampleNumber: '4589-1204-7788' },
   { type: 'profile_selfie', label: 'Profile Selfie', sampleNumber: '' },
-];
-
-const MIME_TYPES: ('image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf')[] = [
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
 ];
 
 export function AuthKycScreen({
@@ -71,14 +64,10 @@ export function AuthKycScreen({
   onAuthenticated,
   onProceedToDashboard,
 }: AuthKycScreenProps) {
-  // Auth state
   const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
   const [fullName, setFullName] = useState('');
-  const [otp, setOtp] = useState('');
-  const [channel, setChannel] = useState<'whatsapp' | 'sms'>('whatsapp');
-  const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
-  const [resendSeconds, setResendSeconds] = useState(0);
+  const [phoneLoading, setPhoneLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -87,14 +76,17 @@ export function AuthKycScreen({
   // KYC Upload state
   const [selectedDocType, setSelectedDocType] = useState<KycDocType>('driving_license');
   const [docNumber, setDocNumber] = useState('');
-  const [fileKey, setFileKey] = useState('kyc/captain/driving_license_01.jpg');
   const [mimeType, setMimeType] =
-    useState<'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf'>('image/jpeg');
+    useState<'image/jpeg' | 'image/png' | 'image/webp'>('image/jpeg');
+  const [pickedUri, setPickedUri] = useState<string | null>(null);
+  const [pickedBase64, setPickedBase64] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState('');
   const [uploadedDocs, setUploadedDocs] = useState<Record<string, CaptainKycDocument>>({});
+  const [kycStatus, setKycStatus] = useState<KycStatus>('pending');
+  const [kycRejectionReason, setKycRejectionReason] = useState<string | null>(null);
 
-  // Shared UI state
   const [loading, setLoading] = useState(false);
+  const [submittingAll, setSubmittingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
@@ -105,110 +97,128 @@ export function AuthKycScreen({
     ]).start();
   }, [fadeAnim, slideAnim]);
 
+  const loadExistingKyc = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const overview = await getCaptainKycStatus();
+      setKycStatus(overview.kycStatus);
+      setKycRejectionReason(overview.kycRejectionReason);
+      const map: Record<string, CaptainKycDocument> = {};
+      for (const doc of overview.docs) {
+        map[doc.docType] = doc;
+      }
+      setUploadedDocs(map);
+    } catch {
+      // ignore initial KYC fetch errors if fresh signup
+    }
+  }, [currentUser]);
+
   useEffect(() => {
-    if (resendSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setResendSeconds((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendSeconds]);
+    void loadExistingKyc();
+  }, [loadExistingKyc]);
 
-  const handleSelectDocType = (docType: KycDocType) => {
-    setSelectedDocType(docType);
-    const meta = REQUIRED_KYC_DOCS.find((d) => d.type === docType);
-    setDocNumber(meta?.sampleNumber ?? '');
-    setFileKey(`kyc/captain/${docType}_${Date.now().toString().slice(-5)}.jpg`);
-    setError(null);
-  };
-
-  const handleSendOtp = async () => {
+  const launchFirebaseAuth = async (mode: 'choose' | 'phone') => {
     setError(null);
     setInfoMessage(null);
 
-    const parsed = sendOtpSchema.safeParse({
-      countryCode: countryCode.trim(),
-      phone: phone.trim(),
-      role: 'captain',
-      channel,
-    });
-
-    if (!parsed.success) {
-      setError(parsed.error.errors[0]?.message ?? 'Enter a valid mobile number');
-      return;
+    let fullPhoneParam: string | undefined;
+    if (mode === 'phone') {
+      const cleaned = phone.replace(/[^0-9]/g, '');
+      if (cleaned.length > 0 && cleaned.length < 7) {
+        setError('Enter a valid 10-digit mobile number or leave blank to type inside Firebase screen.');
+        return;
+      }
+      if (cleaned.length >= 7) {
+        const prefix = countryCode.trim().startsWith('+') ? countryCode.trim() : `+${countryCode.trim()}`;
+        fullPhoneParam = `${prefix}${cleaned}`;
+      }
+      setPhoneLoading(true);
+    } else {
+      setGoogleLoading(true);
     }
 
-    setLoading(true);
-    try {
-      await sendOtp(parsed.data);
-      setAuthStep('otp');
-      setResendSeconds(30);
-      setInfoMessage(
-        channel === 'whatsapp'
-          ? `OTP sent to your WhatsApp number (${parsed.data.countryCode} ${parsed.data.phone}).`
-          : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}.`
-      );
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to send OTP');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    setError(null);
-    const parsed = verifyOtpSchema.safeParse({
-      countryCode: countryCode.trim(),
-      phone: phone.trim(),
-      otp: otp.trim(),
-      role: 'captain',
-      fullName: fullName.trim() || undefined,
-      deviceId: `ekride-captain-${Platform.OS}`,
-    });
-
-    if (!parsed.success) {
-      setError(parsed.error.errors[0]?.message ?? 'Enter a valid 4-6 digit OTP');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const session = await verifyOtp(parsed.data);
-      setInfoMessage('Signed in as Captain! Complete KYC upload or proceed to Duty Dashboard.');
-      onAuthenticated(session);
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'OTP verification failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError(null);
-    setInfoMessage(null);
-    setGoogleLoading(true);
     try {
       const redirectUri = 'ekride-captain://auth';
-      const authUrl = getGoogleMobileAuthUrl(redirectUri);
+      const authUrl = getGoogleMobileAuthUrl(redirectUri, mode, fullPhoneParam);
       const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
       if (result.type === 'success' && result.url) {
         const queryPart = result.url.split('?')[1] ?? '';
         const params = new URLSearchParams(queryPart);
         const idToken = params.get('idToken');
         if (!idToken) {
-          throw new Error('Google Sign-In did not return an ID token.');
+          throw new Error('Firebase Sign-In did not return a token.');
         }
-        const session = await firebaseLogin(idToken);
-        setInfoMessage('Signed in as Captain with Google!');
+        const session = await firebaseLogin(idToken, fullName.trim() || undefined);
+        setInfoMessage('Signed in as Captain! Upload all 4 KYC documents below for Admin review.');
         onAuthenticated(session);
       }
     } catch (err) {
       setError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
-          : 'Google Sign-In failed'
+          : 'Firebase Sign-In failed'
       );
     } finally {
+      setPhoneLoading(false);
       setGoogleLoading(false);
+    }
+  };
+
+  const handleSelectDocType = (docType: KycDocType) => {
+    setSelectedDocType(docType);
+    const meta = REQUIRED_KYC_DOCS.find((d) => d.type === docType);
+    setDocNumber(uploadedDocs[docType]?.docNumber || meta?.sampleNumber || '');
+    setPickedUri(null);
+    setPickedBase64(null);
+    setError(null);
+  };
+
+  const handlePickDocument = async (source: 'camera' | 'gallery') => {
+    setError(null);
+    try {
+      if (source === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          setError('Camera permission is required to photograph KYC documents.');
+          return;
+        }
+        const res = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          quality: 0.55,
+          base64: true,
+        });
+        if (!res.canceled && res.assets[0]) {
+          const asset = res.assets[0];
+          setPickedUri(asset.uri);
+          setPickedBase64(asset.base64 ?? null);
+          setMimeType(asset.mimeType === 'image/png' ? 'image/png' : 'image/jpeg');
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          setError('Gallery permission is required to select KYC document photos.');
+          return;
+        }
+        const res = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          quality: 0.55,
+          base64: true,
+        });
+        if (!res.canceled && res.assets[0]) {
+          const asset = res.assets[0];
+          setPickedUri(asset.uri);
+          setPickedBase64(asset.base64 ?? null);
+          setMimeType(
+            asset.mimeType === 'image/png'
+              ? 'image/png'
+              : asset.mimeType === 'image/webp'
+                ? 'image/webp'
+                : 'image/jpeg'
+          );
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to pick document photo');
     }
   };
 
@@ -216,12 +226,19 @@ export function AuthKycScreen({
     setError(null);
     setInfoMessage(null);
 
+    if (!pickedBase64) {
+      setError('Please select or capture a clear photo of this document before uploading.');
+      return;
+    }
+
+    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
     const parsed = kycUploadSchema.safeParse({
       docType: selectedDocType,
       docNumber: docNumber.trim() || undefined,
-      fileKey: fileKey.trim(),
+      fileKey: `kyc/captain/${selectedDocType}_${Date.now()}.${ext}`,
       mimeType,
       expiresAt: expiresAt.trim() || undefined,
+      contentBase64: pickedBase64,
     });
 
     if (!parsed.success) {
@@ -233,9 +250,12 @@ export function AuthKycScreen({
     try {
       const doc = await uploadKycDocument(parsed.data);
       setUploadedDocs((prev) => ({ ...prev, [doc.docType]: doc }));
+      setPickedUri(null);
+      setPickedBase64(null);
       setInfoMessage(
-        `${selectedDocType.replace(/_/g, ' ')} uploaded (status: ${doc.status.toUpperCase()})`
+        `${selectedDocType.replace(/_/g, ' ')} uploaded! Once all 4 required docs are uploaded, tap Submit Registration.`
       );
+      await loadExistingKyc();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'KYC upload failed');
     } finally {
@@ -243,7 +263,29 @@ export function AuthKycScreen({
     }
   };
 
+  const handleSubmitAllToAdmin = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setSubmittingAll(true);
+    try {
+      const res = await submitAllKycDocuments();
+      setKycStatus(res.captain.kycStatus);
+      setInfoMessage(
+        'All 4 KYC documents submitted! Ekride Admin will review your photos and approve or reject shortly.'
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Upload all 4 required documents before submitting'
+      );
+    } finally {
+      setSubmittingAll(false);
+    }
+  };
+
   const uploadedCount = REQUIRED_KYC_DOCS.filter((d) => Boolean(uploadedDocs[d.type])).length;
+  const allRequiredUploaded = uploadedCount === REQUIRED_KYC_DOCS.length;
 
   return (
     <KeyboardAvoidingView
@@ -274,41 +316,33 @@ export function AuthKycScreen({
                 { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
               ]}
             >
-              <Text style={styles.cardTitle}>
-                {authStep === 'phone' ? 'Captain Sign Up / Sign In' : 'Verify Captain OTP'}
-              </Text>
+              <Text style={styles.cardTitle}>Captain Sign Up / Sign In</Text>
               <Text style={styles.cardDescription}>
-                {authStep === 'phone'
-                  ? 'Continue with Google or verify via WhatsApp OTP.'
-                  : `Enter the WhatsApp OTP sent to ${countryCode} ${phone}`}
+                Continue with Google or verify via Firebase Phone Auth (SMS OTP).
               </Text>
 
-              {authStep === 'phone' ? (
-                <>
-                  <TouchableOpacity
-                    style={[styles.googleButton, googleLoading && styles.disabledButton]}
-                    onPress={handleGoogleSignIn}
-                    disabled={googleLoading || loading}
-                  >
-                    {googleLoading ? (
-                      <ActivityIndicator color="#0F172A" />
-                    ) : (
-                      <>
-                        <View style={styles.googleIconBadge}>
-                          <Text style={styles.googleIconText}>G</Text>
-                        </View>
-                        <Text style={styles.googleButtonText}>Continue with Google</Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.googleButton, googleLoading && styles.disabledButton]}
+                onPress={() => void launchFirebaseAuth('choose')}
+                disabled={googleLoading || phoneLoading}
+              >
+                {googleLoading ? (
+                  <ActivityIndicator color="#0F172A" />
+                ) : (
+                  <>
+                    <View style={styles.googleIconBadge}>
+                      <Text style={styles.googleIconText}>G</Text>
+                    </View>
+                    <Text style={styles.googleButtonText}>Continue with Google</Text>
+                  </>
+                )}
+              </TouchableOpacity>
 
-                  <View style={styles.dividerRow}>
-                    <View style={styles.dividerLine} />
-                    <Text style={styles.dividerText}>OR WHATSAPP OTP</Text>
-                    <View style={styles.dividerLine} />
-                  </View>
-                </>
-              ) : null}
+              <View style={styles.dividerRow}>
+                <View style={styles.dividerLine} />
+                <Text style={styles.dividerText}>OR FIREBASE PHONE AUTH</Text>
+                <View style={styles.dividerLine} />
+              </View>
 
               {error ? (
                 <View style={styles.errorBanner}>
@@ -322,118 +356,54 @@ export function AuthKycScreen({
                 </View>
               ) : null}
 
-              {authStep === 'phone' ? (
-                <>
-                  <Text style={styles.inputLabel}>Captain Full Name (for signup)</Text>
-                  <View style={styles.nameInputWrap}>
-                    <User size={17} color="#64748B" />
-                    <TextInput
-                      style={styles.phoneInput}
-                      value={fullName}
-                      onChangeText={setFullName}
-                      placeholder="Your Full Name (optional)"
-                    />
-                  </View>
+              <Text style={styles.inputLabel}>Captain Full Name (for signup)</Text>
+              <View style={styles.nameInputWrap}>
+                <User size={17} color="#64748B" />
+                <TextInput
+                  style={styles.phoneInput}
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="Your Full Name (optional)"
+                />
+              </View>
 
-                  <Text style={styles.inputLabel}>Mobile Number</Text>
-                  <View style={styles.phoneRow}>
-                    <TextInput
-                      style={styles.countryInput}
-                      value={countryCode}
-                      onChangeText={setCountryCode}
-                      placeholder="+91"
-                      keyboardType="phone-pad"
-                      maxLength={5}
-                    />
-                    <View style={styles.phoneInputWrap}>
-                      <Smartphone size={18} color="#64748B" />
-                      <TextInput
-                        style={styles.phoneInput}
-                        value={phone}
-                        onChangeText={(text) => setPhone(text.replace(/[^0-9]/g, ''))}
-                        placeholder="9876543211"
-                        keyboardType="number-pad"
-                        maxLength={15}
-                      />
-                    </View>
-                  </View>
+              <Text style={styles.inputLabel}>Mobile Number</Text>
+              <View style={styles.phoneRow}>
+                <TextInput
+                  style={styles.countryInput}
+                  value={countryCode}
+                  onChangeText={setCountryCode}
+                  placeholder="+91"
+                  keyboardType="phone-pad"
+                  maxLength={5}
+                />
+                <View style={styles.phoneInputWrap}>
+                  <Smartphone size={18} color="#64748B" />
+                  <TextInput
+                    style={styles.phoneInput}
+                    value={phone}
+                    onChangeText={(text) => setPhone(text.replace(/[^0-9]/g, ''))}
+                    placeholder="9876543211"
+                    keyboardType="number-pad"
+                    maxLength={15}
+                  />
+                </View>
+              </View>
 
-                  <TouchableOpacity
-                    style={[
-                      styles.primaryButton,
-                      channel === 'whatsapp' && styles.whatsappButton,
-                      loading && styles.disabledButton,
-                    ]}
-                    onPress={handleSendOtp}
-                    disabled={loading || googleLoading}
-                  >
-                    {loading ? (
-                      <ActivityIndicator color="#FFFFFF" />
-                    ) : (
-                      <>
-                        <Text style={styles.primaryButtonText}>
-                          {channel === 'whatsapp' ? 'Send WhatsApp OTP' : 'Send SMS OTP'}
-                        </Text>
-                        <ArrowRight size={18} color="#FFFFFF" />
-                      </>
-                    )}
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.inputLabel}>Verification Code</Text>
-                  <View style={styles.otpInputWrap}>
-                    <KeyRound size={18} color="#64748B" />
-                    <TextInput
-                      style={styles.otpInput}
-                      value={otp}
-                      onChangeText={(text) => setOtp(text.replace(/[^0-9]/g, ''))}
-                      placeholder="123456"
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      autoFocus
-                    />
-                  </View>
-
-                  <TouchableOpacity
-                    style={[styles.primaryButton, loading && styles.disabledButton]}
-                    onPress={handleVerifyOtp}
-                    disabled={loading}
-                  >
-                    {loading ? (
-                      <ActivityIndicator color="#FFFFFF" />
-                    ) : (
-                      <>
-                        <Text style={styles.primaryButtonText}>Verify & Continue</Text>
-                        <ArrowRight size={18} color="#FFFFFF" />
-                      </>
-                    )}
-                  </TouchableOpacity>
-
-                  <View style={styles.secondaryActionsRow}>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setAuthStep('phone');
-                        setOtp('');
-                        setError(null);
-                      }}
-                    >
-                      <Text style={styles.linkText}>Change Number</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={handleSendOtp}
-                      disabled={resendSeconds > 0 || loading}
-                      style={styles.resendBtn}
-                    >
-                      <RefreshCw size={14} color={resendSeconds > 0 ? '#94A3B8' : '#059669'} />
-                      <Text style={[styles.linkText, resendSeconds > 0 && styles.disabledLink]}>
-                        {resendSeconds > 0 ? `Resend in ${resendSeconds}s` : 'Resend OTP'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              )}
+              <TouchableOpacity
+                style={[styles.primaryButton, phoneLoading && styles.disabledButton]}
+                onPress={() => void launchFirebaseAuth('phone')}
+                disabled={phoneLoading || googleLoading}
+              >
+                {phoneLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Text style={styles.primaryButtonText}>Continue with Firebase Phone OTP</Text>
+                    <ArrowRight size={18} color="#FFFFFF" />
+                  </>
+                )}
+              </TouchableOpacity>
             </Animated.View>
           </>
         ) : (
@@ -441,15 +411,34 @@ export function AuthKycScreen({
             {/* Authenticated Captain KYC Verification Form */}
             <View style={styles.kycHeaderCard}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.kycHeaderTitle}>Captain KYC Verification</Text>
+                <Text style={styles.kycHeaderTitle}>Captain KYC Registration</Text>
                 <Text style={styles.kycHeaderSub}>
-                  Required docs uploaded this session: {uploadedCount} / {REQUIRED_KYC_DOCS.length}
+                  Docs uploaded: {uploadedCount} / {REQUIRED_KYC_DOCS.length} • Status:{' '}
+                  {kycStatus.replace('_', ' ').toUpperCase()}
                 </Text>
               </View>
               <TouchableOpacity style={styles.dashboardPill} onPress={onProceedToDashboard}>
-                <Text style={styles.dashboardPillText}>Go to Duty →</Text>
+                <Text style={styles.dashboardPillText}>
+                  {kycStatus === 'approved' ? 'Go to Duty →' : 'Dashboard →'}
+                </Text>
               </TouchableOpacity>
             </View>
+
+            {kycStatus === 'rejected' && kycRejectionReason ? (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorText}>
+                  Rejected by Admin: {kycRejectionReason}. Please re-upload clear photos and submit again.
+                </Text>
+              </View>
+            ) : null}
+
+            {kycStatus === 'under_review' ? (
+              <View style={styles.infoBanner}>
+                <Text style={styles.infoText}>
+                  Your KYC documents are submitted and waiting for Ekride Admin approval.
+                </Text>
+              </View>
+            ) : null}
 
             {error ? (
               <View style={styles.errorBanner}>
@@ -465,7 +454,7 @@ export function AuthKycScreen({
 
             {/* Primary 4 Required Document Checklist */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Required KYC Documents</Text>
+              <Text style={styles.cardTitle}>Step 1: Upload All 4 Required Documents</Text>
               <View style={styles.checklistGrid}>
                 {REQUIRED_KYC_DOCS.map((item) => {
                   const uploaded = uploadedDocs[item.type];
@@ -496,7 +485,7 @@ export function AuthKycScreen({
                 })}
               </View>
 
-              <Text style={styles.inputLabel}>All Supported Document Types</Text>
+              <Text style={styles.inputLabel}>Additional Supported Documents</Text>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -525,33 +514,33 @@ export function AuthKycScreen({
                 style={styles.input}
                 value={docNumber}
                 onChangeText={setDocNumber}
-                placeholder="e.g., KA01-20230012345"
+                placeholder="e.g., BR01-20230012345"
               />
 
-              <Text style={styles.inputLabel}>File Storage Key / Capture Reference</Text>
-              <TextInput
-                style={styles.input}
-                value={fileKey}
-                onChangeText={setFileKey}
-                placeholder="kyc/captain/driving_license.jpg"
-              />
-
-              <Text style={styles.inputLabel}>MIME Type</Text>
-              <View style={styles.mimeRow}>
-                {MIME_TYPES.map((mt) => (
-                  <TouchableOpacity
-                    key={mt}
-                    style={[styles.smallChip, mimeType === mt && styles.smallChipActive]}
-                    onPress={() => setMimeType(mt)}
-                  >
-                    <Text
-                      style={[styles.smallChipText, mimeType === mt && styles.smallChipTextActive]}
-                    >
-                      {mt.split('/')[1].toUpperCase()}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
+              <Text style={styles.inputLabel}>Upload Photo (Camera or Gallery)</Text>
+              <View style={styles.pickerRow}>
+                <TouchableOpacity
+                  style={styles.pickerBtn}
+                  onPress={() => void handlePickDocument('camera')}
+                >
+                  <Camera size={16} color="#065F46" />
+                  <Text style={styles.pickerBtnText}>Take Photo</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.pickerBtn}
+                  onPress={() => void handlePickDocument('gallery')}
+                >
+                  <ImagePlus size={16} color="#065F46" />
+                  <Text style={styles.pickerBtnText}>Choose Gallery</Text>
+                </TouchableOpacity>
               </View>
+
+              {pickedUri ? (
+                <View style={styles.previewWrap}>
+                  <Image source={{ uri: pickedUri }} style={styles.previewImage} resizeMode="cover" />
+                  <Text style={styles.previewCaption}>Ready to upload ({mimeType})</Text>
+                </View>
+              ) : null}
 
               <Text style={styles.inputLabel}>Expiry Date YYYY-MM-DD (optional)</Text>
               <TextInput
@@ -579,7 +568,32 @@ export function AuthKycScreen({
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity style={styles.continueBtn} onPress={onProceedToDashboard}>
+            <TouchableOpacity
+              style={[
+                styles.submitAllBtn,
+                (!allRequiredUploaded || submittingAll) && styles.disabledButton,
+              ]}
+              onPress={() => void handleSubmitAllToAdmin()}
+              disabled={!allRequiredUploaded || submittingAll}
+            >
+              {submittingAll ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <>
+                  <Send size={17} color="#FFFFFF" />
+                  <Text style={styles.continueBtnText}>
+                    {allRequiredUploaded
+                      ? 'Submit Registration for Admin Approval'
+                      : `Upload ${REQUIRED_KYC_DOCS.length - uploadedCount} More Doc(s) to Submit`}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.continueBtn, { marginTop: 10 }]}
+              onPress={onProceedToDashboard}
+            >
               <Text style={styles.continueBtnText}>Open Earnings & Duty Dashboard</Text>
               <ArrowRight size={18} color="#FFFFFF" />
             </TouchableOpacity>
@@ -687,25 +701,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#0F172A',
   },
-  otpInputWrap: {
-    height: 52,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#F8FAFC',
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 16,
-  },
-  otpInput: {
-    flex: 1,
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: 4,
-    color: '#0F172A',
-  },
   primaryButton: {
     height: 50,
     borderRadius: 12,
@@ -715,32 +710,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
+  submitAllBtn: {
+    height: 52,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
   disabledButton: {
-    opacity: 0.65,
+    opacity: 0.55,
   },
   primaryButtonText: {
     fontSize: 15,
     fontWeight: '700',
     color: '#FFFFFF',
-  },
-  secondaryActionsRow: {
-    marginTop: 14,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  resendBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  linkText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#059669',
-  },
-  disabledLink: {
-    color: '#94A3B8',
   },
   kycHeaderCard: {
     backgroundColor: '#064E3B',
@@ -813,9 +798,45 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 4,
   },
-  mimeRow: {
+  pickerRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
+  },
+  pickerBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#10B981',
+    backgroundColor: '#ECFDF5',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  pickerBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#065F46',
+  },
+  previewWrap: {
+    marginTop: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    overflow: 'hidden',
+    backgroundColor: '#F8FAFC',
+  },
+  previewImage: {
+    width: '100%',
+    height: 160,
+  },
+  previewCaption: {
+    padding: 6,
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+    textAlign: 'center',
   },
   smallChip: {
     paddingHorizontal: 11,
@@ -860,7 +881,7 @@ const styles = StyleSheet.create({
   continueBtnText: {
     color: '#FFFFFF',
     fontWeight: '700',
-    fontSize: 15,
+    fontSize: 14,
   },
   errorBanner: {
     backgroundColor: '#FEF2F2',
@@ -934,39 +955,6 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     letterSpacing: 0.8,
   },
-  channelRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-  },
-  channelPill: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#F8FAFC',
-  },
-  channelPillWhatsappActive: {
-    backgroundColor: '#16A34A',
-    borderColor: '#16A34A',
-  },
-  channelPillSmsActive: {
-    backgroundColor: '#059669',
-    borderColor: '#059669',
-  },
-  channelPillText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  channelPillTextActive: {
-    color: '#FFFFFF',
-  },
   nameInputWrap: {
     height: 48,
     borderRadius: 12,
@@ -978,24 +966,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginBottom: 12,
-  },
-  whatsappButton: {
-    backgroundColor: '#16A34A',
-  },
-  waOpenBtn: {
-    marginTop: 8,
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#16A34A',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  waOpenBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
   },
 });

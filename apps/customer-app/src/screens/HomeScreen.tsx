@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
+  Linking,
   ScrollView,
   StyleSheet,
   Switch,
@@ -49,11 +50,13 @@ import {
   createParcelBooking,
   estimateFare,
   findCaptain,
+  getActiveStickerAds,
   getActiveZones,
   getSavedAddresses,
   getTruckVehicles,
   saveAddress,
   type CityZoneInfo,
+  type StickerAdItem,
 } from '../services/api';
 import { EkrideMap } from '../components/EkrideMap';
 import {
@@ -215,20 +218,23 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
   const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [activeZones, setActiveZones] = useState<CityZoneInfo[]>([]);
+  const [stickerAds, setStickerAds] = useState<StickerAdItem[]>([]);
   const farePulseAnim = useRef(new Animated.Value(1)).current;
 
   const loadAddressesAndTrucks = useCallback(async () => {
     setLoadingAddresses(true);
     setLoadingTrucks(true);
     try {
-      const [addrs, trucks, zones] = await Promise.all([
+      const [addrs, trucks, zones, ads] = await Promise.all([
         getSavedAddresses().catch(() => []),
         getTruckVehicles().catch(() => []),
         getActiveZones().catch(() => []),
+        getActiveStickerAds().catch(() => []),
       ]);
       setSavedAddresses(addrs);
       setTruckVehicles(trucks);
       setActiveZones(zones);
+      setStickerAds(ads);
       const lockedZone = zones.find((z) => z.lockExclusive && z.isActive);
       if (lockedZone) {
         setCity(lockedZone.city);
@@ -739,6 +745,71 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
           </View>
         );
       })()}
+
+      {/* Sticker Ads Promo Strip */}
+      {stickerAds.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10, paddingVertical: 4, marginBottom: 10 }}
+        >
+          {stickerAds.map((ad) => (
+            <TouchableOpacity
+              key={ad.id}
+              activeOpacity={0.85}
+              onPress={() => {
+                if (ad.promoCode) {
+                  setCouponCode(ad.promoCode);
+                  setStatusMessage(`Promo code ${ad.promoCode} applied! Tap Estimate Fare.`);
+                } else if (ad.ctaUrl) {
+                  void Linking.openURL(ad.ctaUrl);
+                }
+              }}
+              style={{
+                width: 265,
+                borderRadius: 16,
+                padding: 13,
+                backgroundColor: ad.bgColor || '#1E3A8A',
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: '800',
+                    color: ad.textColor || '#FFFFFF',
+                    backgroundColor: 'rgba(255,255,255,0.2)',
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                  }}
+                >
+                  {ad.badgeText}
+                </Text>
+                {ad.promoCode ? (
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#FDE68A' }}>
+                    {ad.promoCode}
+                  </Text>
+                ) : null}
+              </View>
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: 14, fontWeight: '800', color: ad.textColor || '#FFFFFF', marginTop: 6 }}
+              >
+                {ad.title}
+              </Text>
+              {ad.subtitle ? (
+                <Text
+                  numberOfLines={2}
+                  style={{ fontSize: 11, color: ad.textColor || '#FFFFFF', opacity: 0.9, marginTop: 3 }}
+                >
+                  {ad.subtitle}
+                </Text>
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      ) : null}
 
       {/* Interactive Map + Place Search + Auto Distance & Fare */}
       <View style={styles.card}>

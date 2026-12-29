@@ -779,6 +779,7 @@ export const kycUploadSchema = z.object({
   fileKey: z.string().trim().min(3).max(500),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
   expiresAt: z.string().date().optional(),
+  contentBase64: z.string().max(15_000_000).optional(),
 });
 export type KycUploadPayload = z.infer<typeof kycUploadSchema>;
 

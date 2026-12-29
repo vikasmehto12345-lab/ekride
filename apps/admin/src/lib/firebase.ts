@@ -1,5 +1,13 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, type Auth } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  signInWithPopup,
+  type Auth,
+  type ConfirmationResult,
+} from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 
 export interface FirebaseRuntimeConfig {
@@ -62,5 +70,33 @@ export async function signInWithGooglePopup(): Promise<string> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
+  return cred.user.getIdToken();
+}
+
+export async function sendFirebasePhoneOtp(
+  containerId: string,
+  phoneNumberE164: string
+): Promise<ConfirmationResult> {
+  const auth = await getFirebaseAuthClient();
+  const win = window as unknown as { __ekrideRecaptcha?: RecaptchaVerifier };
+  if (win.__ekrideRecaptcha) {
+    try {
+      win.__ekrideRecaptcha.clear();
+    } catch {
+      // ignore stale verifier
+    }
+  }
+  const verifier = new RecaptchaVerifier(auth, containerId, {
+    size: 'normal',
+  });
+  win.__ekrideRecaptcha = verifier;
+  return signInWithPhoneNumber(auth, phoneNumberE164, verifier);
+}
+
+export async function confirmFirebasePhoneOtp(
+  confirmation: ConfirmationResult,
+  code: string
+): Promise<string> {
+  const cred = await confirmation.confirm(code);
   return cred.user.getIdToken();
 }

@@ -273,6 +273,72 @@ export const adminApi = {
     });
   },
 
+  async fetchKycDocBlobUrl(docId: string): Promise<{ url: string; contentType: string }> {
+    if (!inMemorySession) {
+      await refreshAccessSession();
+    }
+    if (!inMemorySession) {
+      throw new ApiRequestError(401, 'NO_SESSION', 'Admin sign-in is required');
+    }
+    const endpoint = `${API_BASE_URL}/captain/kyc/${encodeURIComponent(docId)}/file`;
+    let res = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${inMemorySession.accessToken}` },
+      cache: 'no-store',
+    });
+    if (res.status === 401) {
+      const refreshed = await refreshAccessSession();
+      if (refreshed) {
+        res = await fetch(endpoint, {
+          headers: { Authorization: `Bearer ${refreshed.accessToken}` },
+          cache: 'no-store',
+        });
+      }
+    }
+    if (!res.ok) {
+      throw new ApiRequestError(res.status, 'KYC_FILE_ERROR', 'KYC document file is not uploaded or unavailable');
+    }
+    const blob = await res.blob();
+    return {
+      url: URL.createObjectURL(blob),
+      contentType: res.headers.get('content-type') || blob.type || 'image/jpeg',
+    };
+  },
+
+  upsertStickerAd(payload: {
+    id?: string;
+    title: string;
+    subtitle?: string | null;
+    badgeText?: string;
+    promoCode?: string | null;
+    targetAudience?: 'customer' | 'captain' | 'all';
+    city?: string | null;
+    bgColor?: string;
+    textColor?: string;
+    imageUrl?: string | null;
+    ctaLabel?: string | null;
+    ctaUrl?: string | null;
+    priority?: number;
+    isActive?: boolean;
+  }) {
+    return authedFetch<import('@/types/admin').StickerAdItem>('/admin/ads/upsert', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleStickerAd(payload: { id: string; isActive: boolean }) {
+    return authedFetch<import('@/types/admin').StickerAdItem>('/admin/ads/toggle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteStickerAd(id: string) {
+    return authedFetch<{ deleted: boolean; id: string }>(`/admin/ads/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
   getBookingById(id: string) {
     return authedFetch<BookingDetailPayload>(`/bookings/${encodeURIComponent(id)}`);
   },

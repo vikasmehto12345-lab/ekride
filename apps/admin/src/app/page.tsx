@@ -9,6 +9,7 @@ import {
   Loader2,
   LogOut,
   MapPin,
+  Megaphone,
   Navigation,
   RefreshCw,
   ShieldCheck,
@@ -26,10 +27,11 @@ import { CityZonesTab } from '@/components/CityZonesTab';
 import { KpiOverview } from '@/components/KpiOverview';
 import { PaymentsTab } from '@/components/PaymentsTab';
 import { PricingCouponsTab } from '@/components/PricingCouponsTab';
+import { StickerAdsTab } from '@/components/StickerAdsTab';
 import { SupportTab } from '@/components/SupportTab';
 import { TrackingDrawer } from '@/components/TrackingDrawer';
 
-type DashboardTab = 'operations' | 'zones' | 'kyc' | 'pricing' | 'payments' | 'support';
+type DashboardTab = 'operations' | 'zones' | 'kyc' | 'ads' | 'pricing' | 'payments' | 'support';
 
 export default function AdminDashboardPage() {
   const [sessionUser, setSessionUser] = useState<AuthUser | null>(null);
@@ -146,6 +148,12 @@ export default function AdminDashboardPage() {
       label: 'Captain KYC',
       icon: UserCheck,
       count: dashboard?.metrics.pendingKycApprovals,
+    },
+    {
+      id: 'ads',
+      label: 'Sticker Ads',
+      icon: Megaphone,
+      count: dashboard?.stickerAds?.filter((a) => a.isActive).length,
     },
     {
       id: 'pricing',
@@ -413,6 +421,14 @@ export default function AdminDashboardPage() {
               {activeTab === 'kyc' && (
                 <CaptainKycTab
                   captains={dashboard.captains}
+                  onRefresh={fetchDashboard}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === 'ads' && (
+                <StickerAdsTab
+                  ads={dashboard.stickerAds ?? []}
                   onRefresh={fetchDashboard}
                   onNotify={notify}
                 />

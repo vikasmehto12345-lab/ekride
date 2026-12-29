@@ -299,21 +299,55 @@ export async function verifyOtp(input: VerifyOtpInput): Promise<AuthSessionRespo
   return session;
 }
 
-export async function firebaseLogin(idToken: string): Promise<AuthSessionResponse> {
+export async function firebaseLogin(
+  idToken: string,
+  fullName?: string
+): Promise<AuthSessionResponse> {
   const session = await request<AuthSessionResponse>('/auth/firebase-login', {
     method: 'POST',
-    body: { idToken, role: 'customer' },
+    body: { idToken, role: 'customer', ...(fullName ? { fullName } : {}) },
     auth: false,
   });
   await storage.saveSession(session);
   return session;
 }
 
-export function getGoogleMobileAuthUrl(redirectUri: string): string {
+export function getGoogleMobileAuthUrl(
+  redirectUri: string,
+  mode: 'choose' | 'phone' = 'choose',
+  phone?: string
+): string {
   const base =
     process.env.EXPO_PUBLIC_ADMIN_URL?.trim().replace(/\/+$/, '') ||
     'https://ekride-admin-328117386234.asia-southeast1.run.app';
-  return `${base}/mobile-auth?redirect=${encodeURIComponent(redirectUri)}`;
+  let url = `${base}/mobile-auth?redirect=${encodeURIComponent(redirectUri)}&mode=${mode}`;
+  if (phone && phone.trim()) {
+    url += `&phone=${encodeURIComponent(phone.trim())}`;
+  }
+  return url;
+}
+
+export interface StickerAdItem {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  badgeText: string;
+  promoCode: string | null;
+  targetAudience: 'customer' | 'captain' | 'all';
+  city: string | null;
+  bgColor: string;
+  textColor: string;
+  imageUrl: string | null;
+  ctaLabel: string | null;
+  ctaUrl: string | null;
+}
+
+export async function getActiveStickerAds(city?: string): Promise<StickerAdItem[]> {
+  const qs = city ? `&city=${encodeURIComponent(city)}` : '';
+  const data = await request<StickerAdItem[]>(`/ads/active?audience=customer${qs}`, {
+    auth: false,
+  });
+  return Array.isArray(data) ? data : [];
 }
 
 export async function logout(): Promise<void> {

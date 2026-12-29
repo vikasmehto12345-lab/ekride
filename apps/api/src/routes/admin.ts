@@ -320,6 +320,21 @@ export function createAdminRouter(ctx: AppContext): Router {
         .prepare('SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT 30')
         .all() as Record<string, unknown>[];
 
+      const adRows = ctx.db
+        .prepare('SELECT * FROM sticker_ads ORDER BY priority DESC, updated_at DESC')
+        .all() as Record<string, unknown>[];
+      const { mapStickerAd } = await import('./ads');
+
+      const requiredSet = ['driving_license', 'vehicle_rc', 'aadhaar_or_id', 'profile_selfie'];
+      const enrichedCaptains = captains.map((cap) => {
+        const uploadedTypes = new Set(cap.kycDocs.map((d) => d.docType));
+        const docsCompleted = requiredSet.every((t) => uploadedTypes.has(t as typeof cap.kycDocs[number]['docType']));
+        return { ...cap, docsCompleted };
+      });
+      const enrichedPendingCaptains = enrichedCaptains.filter(
+        (c) => c.kycStatus === 'pending' || c.kycStatus === 'under_review'
+      );
+
       const cityNamesSet = new Set<string>(cityZones.map((z) => z.city));
       const bookingCities = ctx.db
         .prepare('SELECT DISTINCT city FROM bookings WHERE city IS NOT NULL')
@@ -334,9 +349,10 @@ export function createAdminRouter(ctx: AppContext): Router {
         cityZones,
         metrics,
         recentBookings,
-        captains,
-        pendingCaptains,
+        captains: enrichedCaptains,
+        pendingCaptains: enrichedPendingCaptains,
         coupons: couponRows.map(mapCoupon),
+        stickerAds: adRows.map(mapStickerAd),
         payments: paymentRows.map((row) => ({
           ...mapPayment(row),
           bookingCode: row.booking_code ? String(row.booking_code) : null,

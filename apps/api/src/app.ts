@@ -10,6 +10,7 @@ import type { AppContext, DispatchOfferRecord, WsTicketRecord } from './context'
 import { createDatabase } from './db';
 import { AppError, errorHandler } from './errors';
 import { createAdminRouter } from './routes/admin';
+import { createAdsRouter } from './routes/ads';
 import { createAuthRouter } from './routes/auth';
 import { createBookingsRouter } from './routes/bookings';
 import { createCaptainRouter } from './routes/captain';
@@ -23,7 +24,7 @@ import { createSupportRouter } from './routes/support';
 import { createTrackingRouter } from './routes/tracking';
 import { createTruckRouter } from './routes/truck';
 import { createUserRouter } from './routes/user';
-import { ensureDefaultCityZones, seedDatabase } from './seed';
+import { ensureDefaultCityZones, ensureDefaultStickerAds, seedDatabase } from './seed';
 import { createTrackingHub } from './ws/tracking';
 
 export interface CreateAppOptions {
@@ -74,6 +75,7 @@ export function createApp(options: CreateAppOptions = {}): CreatedApp {
     seedDatabase(db);
   } else {
     ensureDefaultCityZones(db);
+    ensureDefaultStickerAds(db);
   }
 
   const { hub, attachToServer } = createTrackingHub();
@@ -197,6 +199,7 @@ export function createApp(options: CreateAppOptions = {}): CreatedApp {
   app.use(createCaptainRouter(context));
   app.use(createRatingRouter(context));
   app.use(createAdminRouter(context));
+  app.use(createAdsRouter(context));
   app.use(createSupportRouter(context));
 
   app.use((req, _res, next) => {

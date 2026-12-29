@@ -104,8 +104,28 @@ export interface AdminAuditLogItem {
   createdAt: string;
 }
 
+export interface StickerAdItem {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  badgeText: string;
+  promoCode: string | null;
+  targetAudience: 'customer' | 'captain' | 'all';
+  city: string | null;
+  bgColor: string;
+  textColor: string;
+  imageUrl: string | null;
+  ctaLabel: string | null;
+  ctaUrl: string | null;
+  priority: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AdminCaptainItem {
   cashInHand?: number;
+  docsCompleted?: boolean;
 }
 
 export interface AdminDashboardPayload {
@@ -113,4 +133,6 @@ export interface AdminDashboardPayload {
   cities?: string[];
   cityZones?: CityZoneItem[];
   auditLogs?: AdminAuditLogItem[];
+  stickerAds?: StickerAdItem[];
 }
+

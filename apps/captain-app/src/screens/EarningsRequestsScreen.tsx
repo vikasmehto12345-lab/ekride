@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Linking,
   Modal,
   ScrollView,
   StyleSheet,
@@ -33,12 +34,14 @@ import {
   acceptBooking,
   ApiClientError,
   fetchIncomingRequests,
+  getActiveStickerAds,
   getCaptainEarnings,
   getWalletBalance,
   rejectBooking,
   toggleOnline,
   withdrawWallet,
   type CaptainEarningsSummary,
+  type StickerAdItem,
 } from '../services/api';
 import { EkrideMap } from '../components/EkrideMap';
 
@@ -56,6 +59,7 @@ export function EarningsRequestsScreen({
 }: EarningsRequestsScreenProps) {
   const [earnings, setEarnings] = useState<CaptainEarningsSummary | null>(null);
   const [wallet, setWallet] = useState<WalletRecord | null>(null);
+  const [stickerAds, setStickerAds] = useState<StickerAdItem[]>([]);
   const [isOnline, setIsOnline] = useState(false);
   const [city, setCity] = useState('Bengaluru');
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
@@ -101,11 +105,13 @@ export function EarningsRequestsScreen({
   const loadDashboard = useCallback(async () => {
     setError(null);
     try {
-      const [earningsRes, walletRes] = await Promise.all([
+      const [earningsRes, walletRes, adsRes] = await Promise.all([
         getCaptainEarnings(),
         getWalletBalance().catch(() => null),
+        getActiveStickerAds(earnings?.captainProfile?.city).catch(() => []),
       ]);
       setEarnings(earningsRes);
+      setStickerAds(adsRes);
       setIsOnline(earningsRes.isOnline);
       if (earningsRes.captainProfile?.city) {
         setCity(earningsRes.captainProfile.city);
@@ -309,6 +315,64 @@ export function EarningsRequestsScreen({
         <View style={styles.infoBanner}>
           <Text style={styles.infoText}>{infoMessage}</Text>
         </View>
+      ) : null}
+
+      {/* Captain Sticker Ads Promo Strip */}
+      {stickerAds.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10, paddingVertical: 4, marginBottom: 10 }}
+        >
+          {stickerAds.map((ad) => (
+            <TouchableOpacity
+              key={ad.id}
+              activeOpacity={0.85}
+              onPress={() => {
+                if (ad.ctaUrl) {
+                  void Linking.openURL(ad.ctaUrl);
+                } else {
+                  setInfoMessage(`${ad.badgeText}: ${ad.title}`);
+                }
+              }}
+              style={{
+                width: 265,
+                borderRadius: 16,
+                padding: 13,
+                backgroundColor: ad.bgColor || '#7C2D12',
+              }}
+            >
+              <Text
+                style={{
+                  alignSelf: 'flex-start',
+                  fontSize: 10,
+                  fontWeight: '800',
+                  color: ad.textColor || '#FFFFFF',
+                  backgroundColor: 'rgba(255,255,255,0.2)',
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                }}
+              >
+                {ad.badgeText}
+              </Text>
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: 14, fontWeight: '800', color: ad.textColor || '#FFFFFF', marginTop: 6 }}
+              >
+                {ad.title}
+              </Text>
+              {ad.subtitle ? (
+                <Text
+                  numberOfLines={2}
+                  style={{ fontSize: 11, color: ad.textColor || '#FFFFFF', opacity: 0.9, marginTop: 3 }}
+                >
+                  {ad.subtitle}
+                </Text>
+              ) : null}
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
       ) : null}
 
       {/* Live Captain Duty Radar Map */}

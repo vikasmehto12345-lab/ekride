@@ -464,6 +464,28 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sticker_ads (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  subtitle TEXT,
+  badge_text TEXT NOT NULL DEFAULT 'PROMO',
+  promo_code TEXT,
+  target_audience TEXT NOT NULL DEFAULT 'all'
+    CHECK (target_audience IN ('customer', 'captain', 'all')),
+  city TEXT,
+  bg_color TEXT NOT NULL DEFAULT '#1E3A8A',
+  text_color TEXT NOT NULL DEFAULT '#FFFFFF',
+  image_url TEXT,
+  cta_label TEXT,
+  cta_url TEXT,
+  priority INTEGER NOT NULL DEFAULT 10,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sticker_ads_active ON sticker_ads(is_active, target_audience, priority DESC);
 `;
 
 function initSchemaAndPragmas(db: DatabaseSync, isFileDb: boolean): DatabaseSync {

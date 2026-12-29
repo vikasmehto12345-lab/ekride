@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -15,20 +14,15 @@ import {
 import * as WebBrowser from 'expo-web-browser';
 import {
   ArrowRight,
-  KeyRound,
-  MessageCircle,
-  RefreshCw,
   ShieldCheck,
   Smartphone,
   User,
 } from 'lucide-react-native';
-import { sendOtpSchema, verifyOtpSchema, type AuthSessionResponse } from '@ekride/shared';
+import { type AuthSessionResponse } from '@ekride/shared';
 import {
   ApiClientError,
   firebaseLogin,
   getGoogleMobileAuthUrl,
-  sendOtp,
-  verifyOtp,
 } from '../services/api';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -41,14 +35,10 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
   const [fullName, setFullName] = useState('');
-  const [otp, setOtp] = useState('');
-  const [channel, setChannel] = useState<'whatsapp' | 'sms'>('whatsapp');
-  const [step, setStep] = useState<'phone' | 'otp'>('phone');
-  const [loading, setLoading] = useState(false);
+  const [phoneLoading, setPhoneLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [resendSeconds, setResendSeconds] = useState(0);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(22)).current;
@@ -60,99 +50,48 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     ]).start();
   }, [fadeAnim, slideAnim]);
 
-  useEffect(() => {
-    if (resendSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setResendSeconds((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendSeconds]);
-
-  const handleSendOtp = async () => {
+  const launchFirebaseAuth = async (mode: 'choose' | 'phone') => {
     setError(null);
     setInfoMessage(null);
 
-    const parsed = sendOtpSchema.safeParse({
-      countryCode: countryCode.trim(),
-      phone: phone.trim(),
-      role: 'customer',
-      channel,
-    });
-
-    if (!parsed.success) {
-      setError(parsed.error.errors[0]?.message ?? 'Enter a valid mobile number');
-      return;
+    let fullPhoneParam: string | undefined;
+    if (mode === 'phone') {
+      const cleanedPhone = phone.replace(/[^0-9]/g, '');
+      if (cleanedPhone.length > 0 && cleanedPhone.length < 7) {
+        setError('Enter a valid 10-digit mobile number or leave blank to enter on Firebase screen.');
+        return;
+      }
+      if (cleanedPhone.length >= 7) {
+        const prefix = countryCode.trim().startsWith('+') ? countryCode.trim() : `+${countryCode.trim()}`;
+        fullPhoneParam = `${prefix}${cleanedPhone}`;
+      }
+      setPhoneLoading(true);
+    } else {
+      setGoogleLoading(true);
     }
 
-    setLoading(true);
-    try {
-      await sendOtp(parsed.data);
-      setStep('otp');
-      setResendSeconds(30);
-      setInfoMessage(
-        channel === 'whatsapp'
-          ? `OTP sent to your WhatsApp number (${parsed.data.countryCode} ${parsed.data.phone}).`
-          : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}.`
-      );
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to send OTP');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    setError(null);
-    const parsed = verifyOtpSchema.safeParse({
-      countryCode: countryCode.trim(),
-      phone: phone.trim(),
-      otp: otp.trim(),
-      role: 'customer',
-      fullName: fullName.trim() || undefined,
-      deviceId: `ekride-customer-${Platform.OS}`,
-    });
-
-    if (!parsed.success) {
-      setError(parsed.error.errors[0]?.message ?? 'Enter a valid 4-6 digit OTP');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const session = await verifyOtp(parsed.data);
-      onAuthenticated(session);
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'OTP verification failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError(null);
-    setInfoMessage(null);
-    setGoogleLoading(true);
     try {
       const redirectUri = 'ekride://auth';
-      const authUrl = getGoogleMobileAuthUrl(redirectUri);
+      const authUrl = getGoogleMobileAuthUrl(redirectUri, mode, fullPhoneParam);
       const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
       if (result.type === 'success' && result.url) {
         const queryPart = result.url.split('?')[1] ?? '';
         const params = new URLSearchParams(queryPart);
         const idToken = params.get('idToken');
         if (!idToken) {
-          throw new Error('Google Sign-In did not return an ID token.');
+          throw new Error('Firebase Sign-In did not return a verification token.');
         }
-        const session = await firebaseLogin(idToken);
+        const session = await firebaseLogin(idToken, fullName.trim() || undefined);
         onAuthenticated(session);
       }
     } catch (err) {
       setError(
         err instanceof ApiClientError || err instanceof Error
           ? err.message
-          : 'Google Sign-In failed'
+          : 'Firebase Sign-In failed'
       );
     } finally {
+      setPhoneLoading(false);
       setGoogleLoading(false);
     }
   };
@@ -184,41 +123,33 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
           ]}
         >
-          <Text style={styles.cardTitle}>
-            {step === 'phone' ? 'Sign Up / Sign In' : 'Verify OTP'}
-          </Text>
+          <Text style={styles.cardTitle}>Sign Up / Sign In</Text>
           <Text style={styles.cardDescription}>
-            {step === 'phone'
-              ? 'Sign up or sign in with Google or WhatsApp OTP.'
-              : `Enter the WhatsApp verification code sent to ${countryCode} ${phone}`}
+            Continue with Google or verify via Firebase Phone Auth (SMS OTP).
           </Text>
 
-          {step === 'phone' ? (
-            <>
-              <TouchableOpacity
-                style={[styles.googleButton, googleLoading && styles.disabledButton]}
-                onPress={handleGoogleSignIn}
-                disabled={googleLoading || loading}
-              >
-                {googleLoading ? (
-                  <ActivityIndicator color="#0F172A" />
-                ) : (
-                  <>
-                    <View style={styles.googleIconBadge}>
-                      <Text style={styles.googleIconText}>G</Text>
-                    </View>
-                    <Text style={styles.googleButtonText}>Continue with Google</Text>
-                  </>
-                )}
-              </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.googleButton, googleLoading && styles.disabledButton]}
+            onPress={() => void launchFirebaseAuth('choose')}
+            disabled={googleLoading || phoneLoading}
+          >
+            {googleLoading ? (
+              <ActivityIndicator color="#0F172A" />
+            ) : (
+              <>
+                <View style={styles.googleIconBadge}>
+                  <Text style={styles.googleIconText}>G</Text>
+                </View>
+                <Text style={styles.googleButtonText}>Continue with Google</Text>
+              </>
+            )}
+          </TouchableOpacity>
 
-              <View style={styles.dividerRow}>
-                <View style={styles.dividerLine} />
-                <Text style={styles.dividerText}>OR WHATSAPP OTP</Text>
-                <View style={styles.dividerLine} />
-              </View>
-            </>
-          ) : null}
+          <View style={styles.dividerRow}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>OR FIREBASE PHONE AUTH</Text>
+            <View style={styles.dividerLine} />
+          </View>
 
           {error ? (
             <View style={styles.errorBanner}>
@@ -232,122 +163,58 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </View>
           ) : null}
 
-          {step === 'phone' ? (
-            <>
-              <Text style={styles.inputLabel}>Full Name (for new account)</Text>
-              <View style={styles.nameInputWrap}>
-                <User size={17} color="#64748B" />
-                <TextInput
-                  style={styles.phoneInput}
-                  value={fullName}
-                  onChangeText={setFullName}
-                  placeholder="Your Name (optional)"
-                />
-              </View>
+          <Text style={styles.inputLabel}>Full Name (for new account)</Text>
+          <View style={styles.nameInputWrap}>
+            <User size={17} color="#64748B" />
+            <TextInput
+              style={styles.phoneInput}
+              value={fullName}
+              onChangeText={setFullName}
+              placeholder="Your Name (optional)"
+            />
+          </View>
 
-              <Text style={styles.inputLabel}>Mobile Number</Text>
-              <View style={styles.phoneRow}>
-                <TextInput
-                  style={styles.countryInput}
-                  value={countryCode}
-                  onChangeText={setCountryCode}
-                  placeholder="+91"
-                  keyboardType="phone-pad"
-                  maxLength={5}
-                />
-                <View style={styles.phoneInputWrap}>
-                  <Smartphone size={18} color="#64748B" />
-                  <TextInput
-                    style={styles.phoneInput}
-                    value={phone}
-                    onChangeText={(text) => setPhone(text.replace(/[^0-9]/g, ''))}
-                    placeholder="9876543210"
-                    keyboardType="number-pad"
-                    maxLength={15}
-                  />
-                </View>
-              </View>
+          <Text style={styles.inputLabel}>Mobile Number</Text>
+          <View style={styles.phoneRow}>
+            <TextInput
+              style={styles.countryInput}
+              value={countryCode}
+              onChangeText={setCountryCode}
+              placeholder="+91"
+              keyboardType="phone-pad"
+              maxLength={5}
+            />
+            <View style={styles.phoneInputWrap}>
+              <Smartphone size={18} color="#64748B" />
+              <TextInput
+                style={styles.phoneInput}
+                value={phone}
+                onChangeText={(text) => setPhone(text.replace(/[^0-9]/g, ''))}
+                placeholder="9876543210"
+                keyboardType="number-pad"
+                maxLength={15}
+              />
+            </View>
+          </View>
 
-              <TouchableOpacity
-                style={[
-                  styles.primaryButton,
-                  channel === 'whatsapp' && styles.whatsappButton,
-                  loading && styles.disabledButton,
-                ]}
-                onPress={handleSendOtp}
-                disabled={loading || googleLoading}
-              >
-                {loading ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <>
-                    <Text style={styles.primaryButtonText}>
-                      {channel === 'whatsapp' ? 'Send WhatsApp OTP' : 'Send SMS OTP'}
-                    </Text>
-                    <ArrowRight size={18} color="#FFFFFF" />
-                  </>
-                )}
-              </TouchableOpacity>
-            </>
-          ) : (
-            <>
-              <Text style={styles.inputLabel}>6-Digit OTP</Text>
-              <View style={styles.otpInputWrap}>
-                <KeyRound size={18} color="#64748B" />
-                <TextInput
-                  style={styles.otpInput}
-                  value={otp}
-                  onChangeText={(text) => setOtp(text.replace(/[^0-9]/g, ''))}
-                  placeholder="123456"
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  autoFocus
-                />
-              </View>
-
-              <TouchableOpacity
-                style={[styles.primaryButton, loading && styles.disabledButton]}
-                onPress={handleVerifyOtp}
-                disabled={loading}
-              >
-                {loading ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <>
-                    <Text style={styles.primaryButtonText}>Verify & Continue</Text>
-                    <ArrowRight size={18} color="#FFFFFF" />
-                  </>
-                )}
-              </TouchableOpacity>
-
-              <View style={styles.secondaryActionsRow}>
-                <TouchableOpacity
-                  onPress={() => {
-                    setStep('phone');
-                    setOtp('');
-                    setError(null);
-                  }}
-                >
-                  <Text style={styles.linkText}>Change Number</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  onPress={handleSendOtp}
-                  disabled={resendSeconds > 0 || loading}
-                  style={styles.resendBtn}
-                >
-                  <RefreshCw size={14} color={resendSeconds > 0 ? '#94A3B8' : '#2563EB'} />
-                  <Text style={[styles.linkText, resendSeconds > 0 && styles.disabledLink]}>
-                    {resendSeconds > 0 ? `Resend in ${resendSeconds}s` : 'Resend OTP'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          )}
+          <TouchableOpacity
+            style={[styles.primaryButton, phoneLoading && styles.disabledButton]}
+            onPress={() => void launchFirebaseAuth('phone')}
+            disabled={phoneLoading || googleLoading}
+          >
+            {phoneLoading ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <>
+                <Text style={styles.primaryButtonText}>Continue with Firebase Phone OTP</Text>
+                <ArrowRight size={18} color="#FFFFFF" />
+              </>
+            )}
+          </TouchableOpacity>
         </Animated.View>
 
         <Text style={styles.securityNote}>
-          Auth tokens are encrypted on-device using Expo SecureStore.
+          Secured by Firebase Authentication & Expo SecureStore.
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -464,39 +331,6 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     letterSpacing: 0.8,
   },
-  channelRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-  },
-  channelPill: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#F8FAFC',
-  },
-  channelPillWhatsappActive: {
-    backgroundColor: '#16A34A',
-    borderColor: '#16A34A',
-  },
-  channelPillSmsActive: {
-    backgroundColor: '#2563EB',
-    borderColor: '#2563EB',
-  },
-  channelPillText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  channelPillTextActive: {
-    color: '#FFFFFF',
-  },
   inputLabel: {
     fontSize: 12,
     fontWeight: '600',
@@ -550,25 +384,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#0F172A',
   },
-  otpInputWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    backgroundColor: '#F8FAFC',
-    marginBottom: 16,
-  },
-  otpInput: {
-    flex: 1,
-    paddingVertical: 12,
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: 6,
-    color: '#0F172A',
-  },
   primaryButton: {
     backgroundColor: '#2563EB',
     borderRadius: 12,
@@ -578,9 +393,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  whatsappButton: {
-    backgroundColor: '#16A34A',
-  },
   disabledButton: {
     opacity: 0.65,
   },
@@ -588,25 +400,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#FFFFFF',
-  },
-  secondaryActionsRow: {
-    marginTop: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  resendBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  linkText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#2563EB',
-  },
-  disabledLink: {
-    color: '#94A3B8',
   },
   errorBanner: {
     backgroundColor: '#FEF2F2',
@@ -628,27 +421,11 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 12,
     marginBottom: 14,
-    gap: 8,
   },
   infoText: {
     color: '#065F46',
     fontSize: 13,
     fontWeight: '600',
-  },
-  waOpenBtn: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#16A34A',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  waOpenBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
   },
   securityNote: {
     textAlign: 'center',

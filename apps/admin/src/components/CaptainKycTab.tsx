@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, FileText, Loader2, ShieldCheck, Star, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, FileText, Loader2, ShieldCheck, Star, XCircle } from 'lucide-react';
 import { adminApi, ApiRequestError } from '@/lib/api';
 import type { AdminCaptainItem } from '@/types/admin';
 import { kycStatusBadge } from './formatters';
@@ -17,6 +17,12 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<AdminCaptainItem | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<{
+    title: string;
+    url: string;
+    contentType: string;
+  } | null>(null);
+  const [loadingDocId, setLoadingDocId] = useState<string | null>(null);
 
   const visibleCaptains = useMemo(() => {
     if (filterMode === 'all') return captains;
@@ -24,6 +30,21 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
       (c) => c.kycStatus === 'pending' || c.kycStatus === 'under_review'
     );
   }, [captains, filterMode]);
+
+  async function handleViewDoc(docId: string, label: string) {
+    setLoadingDocId(docId);
+    try {
+      const res = await adminApi.fetchKycDocBlobUrl(docId);
+      setPreviewDoc({ title: label, url: res.url, contentType: res.contentType });
+    } catch (err) {
+      onNotify(
+        err instanceof ApiRequestError ? err.message : 'Unable to preview document',
+        'error'
+      );
+    } finally {
+      setLoadingDocId(null);
+    }
+  }
 
   async function handleApprove(captain: AdminCaptainItem) {
     setBusyId(captain.id);
@@ -206,9 +227,20 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                 )}
 
                 <div className="mt-4">
-                  <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Uploaded KYC Documents ({cap.kycDocs.length})
-                  </p>
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Uploaded KYC Documents ({cap.kycDocs.length})
+                    </p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        cap.docsCompleted
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {cap.docsCompleted ? 'ALL REQUIRED UPLOADED' : 'INCOMPLETE DOCS'}
+                    </span>
+                  </div>
                   {cap.kycDocs.length === 0 ? (
                     <p className="text-xs text-slate-500">No documents uploaded yet.</p>
                   ) : (
@@ -216,11 +248,11 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                       {cap.kycDocs.map((doc) => (
                         <div
                           key={doc.id}
-                          className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs"
                         >
-                          <div className="flex items-center gap-2">
-                            <FileText className="h-3.5 w-3.5 text-slate-400" />
-                            <div>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <div className="truncate">
                               <span className="font-medium capitalize text-slate-800">
                                 {doc.docType.replace(/_/g, ' ')}
                               </span>
@@ -231,13 +263,33 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                               )}
                             </div>
                           </div>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${kycStatusBadge(
-                              doc.status
-                            )}`}
-                          >
-                            {doc.status.replace('_', ' ')}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={loadingDocId === doc.id}
+                              onClick={() =>
+                                handleViewDoc(
+                                  doc.id,
+                                  `${cap.fullName || cap.phone} — ${doc.docType.replace(/_/g, ' ')}`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              {loadingDocId === doc.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Eye className="h-3 w-3" />
+                              )}
+                              View
+                            </button>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${kycStatusBadge(
+                                doc.status
+                              )}`}
+                            >
+                              {doc.status.replace('_', ' ')}
+                            </span>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -340,6 +392,51 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4"
+          onClick={() => {
+            URL.revokeObjectURL(previewDoc.url);
+            setPreviewDoc(null);
+          }}
+        >
+          <div
+            className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
+              <h3 className="text-sm font-bold text-slate-900 capitalize">{previewDoc.title}</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(previewDoc.url);
+                  setPreviewDoc(null);
+                }}
+                className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="flex max-h-[75vh] items-center justify-center overflow-auto bg-slate-100 p-4">
+              {previewDoc.contentType.includes('pdf') ? (
+                <iframe
+                  title={previewDoc.title}
+                  src={previewDoc.url}
+                  className="h-[65vh] w-full rounded-lg border border-slate-200 bg-white"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={previewDoc.url}
+                  alt={previewDoc.title}
+                  className="max-h-[68vh] rounded-lg object-contain shadow"
+                />
+              )}
+            </div>
           </div>
         </div>
       )}

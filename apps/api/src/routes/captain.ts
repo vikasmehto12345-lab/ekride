@@ -41,6 +41,12 @@ const MIME_EXT_MAP: Record<string, string> = {
 };
 
 const CRITICAL_KYC_DOCS = new Set(['driving_license', 'vehicle_rc', 'aadhaar_or_id']);
+export const REQUIRED_KYC_DOC_TYPES = [
+  'driving_license',
+  'vehicle_rc',
+  'aadhaar_or_id',
+  'profile_selfie',
+] as const;
 
 function validateMagicBytes(buffer: Buffer, mimeType: string): boolean {
   if (buffer.byteLength < 12) return false;
@@ -147,7 +153,7 @@ export function createCaptainRouter(ctx: AppContext): Router {
     '/captain/kyc/upload',
     express.json({ limit: '14mb' }),
     requireAuth('captain', 'admin', 'super_admin'),
-    asyncHandler((req, res) => {
+    asyncHandler(async (req, res) => {
       const body = parseSchema(kycUploadBodySchema, req.body);
       const user = req.authUser!;
       const now = nowIso();
@@ -251,6 +257,14 @@ export function createCaptainRouter(ctx: AppContext): Router {
         const replacingCriticalWhileApproved =
           currentStatus === 'approved' && CRITICAL_KYC_DOCS.has(body.docType);
 
+        const uploadedTypeRows = ctx.db
+          .prepare('SELECT doc_type FROM captain_kyc_docs WHERE captain_id = ?')
+          .all(captainId) as Array<{ doc_type: string }>;
+        const uploadedSet = new Set(uploadedTypeRows.map((r) => r.doc_type));
+        const allRequiredPresent = REQUIRED_KYC_DOC_TYPES.every((reqType) =>
+          uploadedSet.has(reqType)
+        );
+
         if (replacingCriticalWhileApproved) {
           ctx.db
             .prepare(
@@ -259,7 +273,10 @@ export function createCaptainRouter(ctx: AppContext): Router {
                WHERE id = ?`
             )
             .run(now, captainId);
-        } else if (currentStatus === 'pending' || currentStatus === 'rejected') {
+        } else if (
+          (currentStatus === 'pending' || currentStatus === 'rejected') &&
+          allRequiredPresent
+        ) {
           ctx.db
             .prepare(
               `UPDATE captains SET kyc_status = 'under_review', updated_at = ? WHERE id = ?`
@@ -273,7 +290,95 @@ export function createCaptainRouter(ctx: AppContext): Router {
         return mapKycDoc(saved);
       });
 
+      await ctx.cache.delPrefix('admin:dashboard:');
       sendSuccess(res, doc, 201, 'KYC document uploaded');
+    })
+  );
+
+  router.get(
+    '/captain/kyc',
+    requireAuth('captain', 'admin', 'super_admin'),
+    asyncHandler((req, res) => {
+      const user = req.authUser!;
+      const captainRow = ctx.db
+        .prepare('SELECT * FROM captains WHERE user_id = ?')
+        .get(user.id) as Record<string, unknown> | undefined;
+      if (!captainRow) {
+        throw notFound('Captain profile not found');
+      }
+
+      const docsRows = ctx.db
+        .prepare('SELECT * FROM captain_kyc_docs WHERE captain_id = ? ORDER BY created_at DESC')
+        .all(String(captainRow.id)) as Record<string, unknown>[];
+      const docs = docsRows.map(mapKycDoc);
+      const uploadedSet = new Set(docs.map((d) => d.docType));
+      const missingDocs = REQUIRED_KYC_DOC_TYPES.filter((reqType) => !uploadedSet.has(reqType));
+
+      sendSuccess(res, {
+        captainId: String(captainRow.id),
+        kycStatus: String(captainRow.kyc_status),
+        kycRejectionReason: captainRow.kyc_rejection_reason
+          ? String(captainRow.kyc_rejection_reason)
+          : null,
+        requiredDocTypes: [...REQUIRED_KYC_DOC_TYPES],
+        missingDocTypes: missingDocs,
+        allRequiredUploaded: missingDocs.length === 0,
+        docs,
+      });
+    })
+  );
+
+  router.post(
+    '/captain/kyc/submit',
+    requireAuth('captain', 'admin', 'super_admin'),
+    asyncHandler(async (req, res) => {
+      const user = req.authUser!;
+      const now = nowIso();
+      const captainRow = ctx.db
+        .prepare('SELECT * FROM captains WHERE user_id = ?')
+        .get(user.id) as Record<string, unknown> | undefined;
+      if (!captainRow) {
+        throw notFound('Captain profile not found');
+      }
+
+      const docsRows = ctx.db
+        .prepare('SELECT * FROM captain_kyc_docs WHERE captain_id = ?')
+        .all(String(captainRow.id)) as Record<string, unknown>[];
+      const docs = docsRows.map(mapKycDoc);
+      const uploadedSet = new Set(docs.map((d) => d.docType));
+      const missingDocs = REQUIRED_KYC_DOC_TYPES.filter((reqType) => !uploadedSet.has(reqType));
+
+      if (missingDocs.length > 0) {
+        throw badRequest(
+          `Upload all required KYC documents first. Missing: ${missingDocs.join(', ')}`,
+          'INCOMPLETE_KYC_DOCUMENTS',
+          { missingDocs }
+        );
+      }
+
+      if (String(captainRow.kyc_status) !== 'approved') {
+        ctx.db
+          .prepare(
+            `UPDATE captains SET kyc_status = 'under_review', updated_at = ? WHERE id = ?`
+          )
+          .run(now, String(captainRow.id));
+      }
+
+      await ctx.cache.delPrefix('admin:dashboard:');
+      const fresh = ctx.db
+        .prepare('SELECT * FROM captains WHERE id = ?')
+        .get(String(captainRow.id)) as Record<string, unknown>;
+
+      sendSuccess(
+        res,
+        {
+          submitted: true,
+          captain: mapCaptainProfile(fresh),
+          docs,
+        },
+        200,
+        'All KYC documents submitted for Admin verification'
+      );
     })
   );
 

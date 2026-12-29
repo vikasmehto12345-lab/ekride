@@ -40,6 +40,13 @@
         {
           "locationWhenInUsePermission": "Allow Ekride Captain to access your location while on duty for request matching and live trip updates."
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Ekride Captain to select Driving License, Vehicle RC, and Aadhaar documents for KYC verification.",
+          "cameraPermission": "Allow Ekride Captain to take photos of KYC documents and profile selfie."
+        }
       ]
     ]
   }

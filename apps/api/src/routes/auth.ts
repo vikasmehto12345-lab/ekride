@@ -597,6 +597,7 @@ export function createAuthRouter(ctx: AppContext): Router {
       const firebaseBodySchema = z.object({
         idToken: z.string().trim().min(20),
         role: z.enum(['customer', 'captain', 'admin']).optional(),
+        fullName: z.string().trim().min(1).max(120).optional(),
       });
       const body = parseSchema(firebaseBodySchema, req.body);
       const decoded = await verifyFirebaseIdToken(body.idToken).catch(() => {
@@ -605,10 +606,31 @@ export function createAuthRouter(ctx: AppContext): Router {
 
       const email = decoded.email ? decoded.email.trim().toLowerCase() : null;
       const emailVerified = decoded.email_verified === true;
-      if (!email || !emailVerified) {
+      const rawPhone =
+        typeof decoded.phone_number === 'string' ? decoded.phone_number.trim() : null;
+
+      let parsedCountryCode = '+91';
+      let parsedPhone: string | null = null;
+      if (rawPhone) {
+        const digitsOnly = rawPhone.replace(/[^0-9+]/g, '');
+        if (digitsOnly.startsWith('+91') && digitsOnly.length >= 13) {
+          parsedCountryCode = '+91';
+          parsedPhone = digitsOnly.slice(3);
+        } else {
+          const m = digitsOnly.match(/^(\+\d{1,3})(\d{7,15})$/);
+          if (m) {
+            parsedCountryCode = m[1];
+            parsedPhone = m[2];
+          }
+        }
+      }
+
+      const hasVerifiedEmail = Boolean(email && emailVerified);
+      const hasVerifiedPhone = Boolean(parsedPhone);
+      if (!hasVerifiedEmail && !hasVerifiedPhone) {
         throw forbidden(
-          'A verified Google email address is required for Firebase sign-in',
-          'EMAIL_NOT_VERIFIED'
+          'A verified Google email or verified Firebase phone number is required',
+          'IDENTITY_NOT_VERIFIED'
         );
       }
 
@@ -621,14 +643,17 @@ export function createAuthRouter(ctx: AppContext): Router {
       );
 
       const session = withTransaction(ctx.db, () => {
-        let userRow = ctx.db
-          .prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1')
-          .get(email) as Record<string, unknown> | undefined;
+        let userRow = (hasVerifiedEmail
+          ? ctx.db.prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1').get(email!)
+          : ctx.db
+              .prepare('SELECT * FROM users WHERE country_code = ? AND phone = ? LIMIT 1')
+              .get(parsedCountryCode, parsedPhone!)) as Record<string, unknown> | undefined;
 
         const isExistingAdmin =
           userRow !== undefined &&
           (String(userRow.role) === 'admin' || String(userRow.role) === 'super_admin');
-        const isBootstrapAdmin = allowedAdminEmails.has(email) || isExistingAdmin;
+        const isBootstrapAdmin =
+          hasVerifiedEmail && (allowedAdminEmails.has(email!) || isExistingAdmin);
 
         if (body.role === 'admin' && !isBootstrapAdmin) {
           throw forbidden(
@@ -650,22 +675,27 @@ export function createAuthRouter(ctx: AppContext): Router {
         if (!userRow) {
           isNewUser = true;
           const userId = crypto.randomUUID();
-          const syntheticPhone = `99${String(crypto.randomInt(10000000, 99999999))}`;
+          const finalPhone =
+            parsedPhone ?? `99${String(crypto.randomInt(10000000, 99999999))}`;
+          const finalCountry = parsedPhone ? parsedCountryCode : '+91';
           ctx.db
             .prepare(
               `INSERT INTO users (
                 id, country_code, phone, email, full_name, role, avatar_url,
                 is_active, is_verified, referral_code, last_login_at, created_at, updated_at
-              ) VALUES (?, '+91', ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
             )
             .run(
               userId,
-              syntheticPhone,
-              email,
-              decoded.name ?? (email ? email.split('@')[0] : 'Ekride User'),
+              finalCountry,
+              finalPhone,
+              hasVerifiedEmail ? email : null,
+              body.fullName ??
+                decoded.name ??
+                (email ? email.split('@')[0] : 'Ekride User'),
               requestedRole,
               decoded.picture ?? null,
-              generateReferralCode(syntheticPhone),
+              generateReferralCode(finalPhone),
               now,
               now,
               now

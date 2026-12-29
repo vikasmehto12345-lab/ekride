@@ -22,12 +22,12 @@ const cspHeader = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline' ${
     process.env.NODE_ENV !== 'production' ? "'unsafe-eval' " : ''
-  }https://apis.google.com https://www.gstatic.com`,
+  }https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://lh3.googleusercontent.com",
+  "img-src 'self' data: blob: https://lh3.googleusercontent.com https://www.gstatic.com https://www.google.com",
   "font-src 'self' data:",
-  `connect-src 'self' ${apiHttpOrigin} ${apiWsOrigin} https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
-  "frame-src 'self' https://ardent-mark-dlhpf.firebaseapp.com https://accounts.google.com https://maps.google.com https://www.google.com",
+  `connect-src 'self' ${apiHttpOrigin} ${apiWsOrigin} https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.google.com https://www.gstatic.com https://www.recaptcha.net`,
+  "frame-src 'self' https://ardent-mark-dlhpf.firebaseapp.com https://accounts.google.com https://maps.google.com https://www.google.com https://www.recaptcha.net",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

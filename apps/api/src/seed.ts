@@ -733,7 +733,74 @@ export function seedDatabase(db: DatabaseSync): void {
     );
 
     ensureDefaultCityZones(db);
+    ensureDefaultStickerAds(db);
   });
+}
+
+export function ensureDefaultStickerAds(db: DatabaseSync): void {
+  const now = nowIso();
+  const ads = [
+    {
+      id: '00000000-0000-4000-8701-000000000001',
+      title: 'Flat 20% OFF on Bike & Auto Rides',
+      subtitle: 'Tap to apply code EKRIDE20 on your next local ride in Dalsinghsarai & Bengaluru.',
+      badgeText: 'STICKER OFFER',
+      promoCode: 'EKRIDE20',
+      targetAudience: 'customer',
+      bgColor: '#1E3A8A',
+      textColor: '#FFFFFF',
+      ctaLabel: 'Apply Code',
+      priority: 100,
+    },
+    {
+      id: '00000000-0000-4000-8701-000000000002',
+      title: 'Fast Local Parcel Delivery from ₹39',
+      subtitle: 'Send parcels safely across town with live pickup & delivery OTP tracking.',
+      badgeText: 'PARCEL DEAL',
+      promoCode: null,
+      targetAudience: 'customer',
+      bgColor: '#065F46',
+      textColor: '#FFFFFF',
+      ctaLabel: 'Book Parcel',
+      priority: 80,
+    },
+    {
+      id: '00000000-0000-4000-8701-000000000003',
+      title: 'Zero Commission Bonus Hour (5 PM – 9 PM)',
+      subtitle: 'Complete 10 verified rides today and earn ₹250 instant bonus in your wallet!',
+      badgeText: 'CAPTAIN BONUS',
+      promoCode: null,
+      targetAudience: 'captain',
+      bgColor: '#7C2D12',
+      textColor: '#FFFFFF',
+      ctaLabel: 'Go Online',
+      priority: 100,
+    },
+  ];
+
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO sticker_ads (
+      id, title, subtitle, badge_text, promo_code, target_audience,
+      city, bg_color, text_color, cta_label, priority, is_active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, ?)
+  `);
+
+  for (const ad of ads) {
+    stmt.run(
+      ad.id,
+      ad.title,
+      ad.subtitle,
+      ad.badgeText,
+      ad.promoCode,
+      ad.targetAudience,
+      ad.bgColor,
+      ad.textColor,
+      ad.ctaLabel,
+      ad.priority,
+      now,
+      now
+    );
+  }
 }
 
 export function ensureDefaultCityZones(db: DatabaseSync): void {
