@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +15,7 @@ import {
   Compass,
   CreditCard,
   Gauge,
+  MessageCircle,
   Navigation,
   Radio,
   RefreshCw,
@@ -40,6 +43,8 @@ import {
   submitRating,
   verifyPayment,
 } from '../services/api';
+import { EkrideMap } from '../components/EkrideMap';
+import { fetchRouteAndDistance } from '../services/geo';
 
 interface LiveTrackingScreenProps {
   booking: BookingRecord | null;
@@ -112,6 +117,30 @@ export function LiveTrackingScreen({
   const [selectedTags, setSelectedTags] = useState<string[]>(['On Time']);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
+
+  const [routeCoordinates, setRouteCoordinates] = useState<[number, number][]>([]);
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.04, duration: 800, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 800, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulseAnim]);
+
+  useEffect(() => {
+    if (!booking) return;
+    void fetchRouteAndDistance(
+      { lat: booking.pickupLat, lng: booking.pickupLng },
+      { lat: booking.dropLat, lng: booking.dropLng }
+    ).then((r) => {
+      setRouteCoordinates(r.coordinates);
+    });
+  }, [booking?.id, booking?.pickupLat, booking?.pickupLng, booking?.dropLat, booking?.dropLng]);
 
   useEffect(() => {
     setCandidates(initialCandidates);
@@ -335,6 +364,30 @@ export function LiveTrackingScreen({
         </View>
       ) : null}
 
+      {/* Live Map View */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.cardTitle}>Live Map & Route</Text>
+          <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
+            <Text style={styles.liveChipText}>
+              {tracking ? '● LIVE GPS' : 'ROUTE ACTIVE'}
+            </Text>
+          </Animated.View>
+        </View>
+        <EkrideMap
+          pickup={{ lat: booking.pickupLat, lng: booking.pickupLng, label: 'Pickup' }}
+          drop={{ lat: booking.dropLat, lng: booking.dropLng, label: 'Drop' }}
+          captain={
+            tracking
+              ? { lat: tracking.lat, lng: tracking.lng, label: 'Captain' }
+              : null
+          }
+          routeCoordinates={routeCoordinates}
+          selectionMode="view"
+          height={220}
+        />
+      </View>
+
       {/* Status Stepper */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
@@ -412,12 +465,29 @@ export function LiveTrackingScreen({
         </View>
       ) : (
         <View style={styles.singleOtpCard}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Shield size={18} color="#2563EB" />
-            <View>
-              <Text style={styles.otpCaption}>Share Ride OTP with Captain</Text>
-              <Text style={styles.mutedText}>Required before trip start</Text>
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Shield size={18} color="#2563EB" />
+              <View>
+                <Text style={styles.otpCaption}>Share Ride OTP with Captain</Text>
+                <Text style={styles.mutedText}>Required before trip start</Text>
+              </View>
             </View>
+            {booking.rideOtp ? (
+              <TouchableOpacity
+                style={styles.waShareOtpBtn}
+                onPress={() =>
+                  void Linking.openURL(
+                    `https://wa.me/?text=${encodeURIComponent(
+                      `Ekride Ride OTP for Booking #${booking.bookingCode}: ${booking.rideOtp}`
+                    )}`
+                  )
+                }
+              >
+                <MessageCircle size={13} color="#FFFFFF" />
+                <Text style={styles.waShareOtpText}>Send OTP on WhatsApp</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
           <Text style={styles.otpValue}>{booking.rideOtp ?? '----'}</Text>
         </View>
@@ -1198,5 +1268,30 @@ const styles = StyleSheet.create({
     color: '#1D4ED8',
     fontSize: 12,
     fontWeight: '600',
+  },
+  liveChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#16A34A',
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  waShareOtpBtn: {
+    marginTop: 8,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#16A34A',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  waShareOtpText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
   },
 });

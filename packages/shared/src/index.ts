@@ -238,6 +238,7 @@ export const sendOtpSchema = z.object({
   countryCode: countryCodeSchema,
   phone: phoneSchema,
   role: userRoleSchema.optional(),
+  channel: z.enum(['sms', 'whatsapp']).optional().default('sms'),
 });
 export type SendOtpInput = z.input<typeof sendOtpSchema>;
 export type SendOtpPayload = z.infer<typeof sendOtpSchema>;
@@ -247,6 +248,7 @@ export const verifyOtpSchema = z.object({
   phone: phoneSchema,
   otp: z.string().trim().regex(/^[0-9]{4,6}$/, 'OTP must be 4 to 6 digits'),
   role: userRoleSchema.optional(),
+  fullName: z.string().trim().min(1).max(120).optional(),
   deviceId: z.string().trim().max(128).optional(),
   fcmToken: z.string().trim().max(512).optional(),
 });

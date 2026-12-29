@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -10,15 +12,18 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import {
   ArrowRight,
   CheckCircle2,
   FileCheck,
   KeyRound,
+  MessageCircle,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   UploadCloud,
+  User,
 } from 'lucide-react-native';
 import {
   KYC_DOC_TYPES,
@@ -30,7 +35,16 @@ import {
   type CaptainKycDocument,
   type KycDocType,
 } from '@ekride/shared';
-import { ApiClientError, sendOtp, uploadKycDocument, verifyOtp } from '../services/api';
+import {
+  ApiClientError,
+  firebaseLogin,
+  getGoogleMobileAuthUrl,
+  sendOtp,
+  uploadKycDocument,
+  verifyOtp,
+} from '../services/api';
+
+WebBrowser.maybeCompleteAuthSession();
 
 interface AuthKycScreenProps {
   currentUser: AuthUser | null;
@@ -60,9 +74,16 @@ export function AuthKycScreen({
   // Auth state
   const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
+  const [fullName, setFullName] = useState('');
   const [otp, setOtp] = useState('');
+  const [channel, setChannel] = useState<'whatsapp' | 'sms'>('whatsapp');
   const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
   const [resendSeconds, setResendSeconds] = useState(0);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [whatsappDeepLink, setWhatsappDeepLink] = useState<string | null>(null);
+
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideAnim = useRef(new Animated.Value(20)).current;
 
   // KYC Upload state
   const [selectedDocType, setSelectedDocType] = useState<KycDocType>('driving_license');
@@ -77,6 +98,13 @@ export function AuthKycScreen({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }),
+      Animated.spring(slideAnim, { toValue: 0, friction: 7, useNativeDriver: true }),
+    ]).start();
+  }, [fadeAnim, slideAnim]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -97,11 +125,13 @@ export function AuthKycScreen({
   const handleSendOtp = async () => {
     setError(null);
     setInfoMessage(null);
+    setWhatsappDeepLink(null);
 
     const parsed = sendOtpSchema.safeParse({
       countryCode: countryCode.trim(),
       phone: phone.trim(),
       role: 'captain',
+      channel,
     });
 
     if (!parsed.success) {
@@ -114,11 +144,27 @@ export function AuthKycScreen({
       const res = await sendOtp(parsed.data);
       setAuthStep('otp');
       setResendSeconds(30);
-      setInfoMessage(
-        res.devOtp
-          ? `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone} (Dev OTP: ${res.devOtp})`
-          : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`
-      );
+      if (res.whatsappDeepLink) {
+        setWhatsappDeepLink(res.whatsappDeepLink);
+      }
+      if (channel === 'whatsapp') {
+        if (res.whatsappDispatched) {
+          setInfoMessage(`WhatsApp OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`);
+        } else if (res.whatsappOtp || res.devOtp) {
+          const code = res.whatsappOtp ?? res.devOtp;
+          setInfoMessage(
+            `WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}: ${code}`
+          );
+        } else {
+          setInfoMessage(`WhatsApp OTP ready for ${parsed.data.countryCode} ${parsed.data.phone}`);
+        }
+      } else {
+        setInfoMessage(
+          res.devOtp
+            ? `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone} (Dev OTP: ${res.devOtp})`
+            : `OTP sent to ${parsed.data.countryCode} ${parsed.data.phone}`
+        );
+      }
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to send OTP');
     } finally {
@@ -133,6 +179,7 @@ export function AuthKycScreen({
       phone: phone.trim(),
       otp: otp.trim(),
       role: 'captain',
+      fullName: fullName.trim() || undefined,
       deviceId: `ekride-captain-${Platform.OS}`,
     });
 
@@ -150,6 +197,36 @@ export function AuthKycScreen({
       setError(err instanceof ApiClientError ? err.message : 'OTP verification failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setGoogleLoading(true);
+    try {
+      const redirectUri = 'ekride-captain://auth';
+      const authUrl = getGoogleMobileAuthUrl(redirectUri);
+      const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
+      if (result.type === 'success' && result.url) {
+        const queryPart = result.url.split('?')[1] ?? '';
+        const params = new URLSearchParams(queryPart);
+        const idToken = params.get('idToken');
+        if (!idToken) {
+          throw new Error('Google Sign-In did not return an ID token.');
+        }
+        const session = await firebaseLogin(idToken);
+        setInfoMessage('Signed in as Captain with Google!');
+        onAuthenticated(session);
+      }
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError || err instanceof Error
+          ? err.message
+          : 'Google Sign-In failed'
+      );
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -194,7 +271,12 @@ export function AuthKycScreen({
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         {!currentUser ? (
           <>
-            <View style={styles.brandHeader}>
+            <Animated.View
+              style={[
+                styles.brandHeader,
+                { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
+              ]}
+            >
               <View style={styles.logoBadge}>
                 <ShieldCheck size={28} color="#FFFFFF" />
               </View>
@@ -202,17 +284,90 @@ export function AuthKycScreen({
               <Text style={styles.brandSubtitle}>
                 Earn across Bike, Auto, Cab, Parcel & Mini-Truck trips
               </Text>
-            </View>
+            </Animated.View>
 
-            <View style={styles.card}>
+            <Animated.View
+              style={[
+                styles.card,
+                { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
+              ]}
+            >
               <Text style={styles.cardTitle}>
-                {authStep === 'phone' ? 'Captain Sign In' : 'Verify Captain OTP'}
+                {authStep === 'phone' ? 'Captain Sign Up / Sign In' : 'Verify Captain OTP'}
               </Text>
               <Text style={styles.cardDescription}>
                 {authStep === 'phone'
-                  ? 'Sign in with your registered Captain mobile number.'
-                  : `Enter the OTP sent to ${countryCode} ${phone}`}
+                  ? 'Continue with Google or receive an instant OTP on WhatsApp / Phone.'
+                  : `Enter the OTP sent via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} to ${countryCode} ${phone}`}
               </Text>
+
+              {authStep === 'phone' ? (
+                <>
+                  <TouchableOpacity
+                    style={[styles.googleButton, googleLoading && styles.disabledButton]}
+                    onPress={handleGoogleSignIn}
+                    disabled={googleLoading || loading}
+                  >
+                    {googleLoading ? (
+                      <ActivityIndicator color="#0F172A" />
+                    ) : (
+                      <>
+                        <View style={styles.googleIconBadge}>
+                          <Text style={styles.googleIconText}>G</Text>
+                        </View>
+                        <Text style={styles.googleButtonText}>Continue with Google</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+
+                  <View style={styles.dividerRow}>
+                    <View style={styles.dividerLine} />
+                    <Text style={styles.dividerText}>OR USE OTP</Text>
+                    <View style={styles.dividerLine} />
+                  </View>
+
+                  <View style={styles.channelRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.channelPill,
+                        channel === 'whatsapp' && styles.channelPillWhatsappActive,
+                      ]}
+                      onPress={() => setChannel('whatsapp')}
+                    >
+                      <MessageCircle
+                        size={15}
+                        color={channel === 'whatsapp' ? '#FFFFFF' : '#15803D'}
+                      />
+                      <Text
+                        style={[
+                          styles.channelPillText,
+                          channel === 'whatsapp' && styles.channelPillTextActive,
+                        ]}
+                      >
+                        WhatsApp OTP
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.channelPill,
+                        channel === 'sms' && styles.channelPillSmsActive,
+                      ]}
+                      onPress={() => setChannel('sms')}
+                    >
+                      <Smartphone size={15} color={channel === 'sms' ? '#FFFFFF' : '#059669'} />
+                      <Text
+                        style={[
+                          styles.channelPillText,
+                          channel === 'sms' && styles.channelPillTextActive,
+                        ]}
+                      >
+                        Phone OTP
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : null}
 
               {error ? (
                 <View style={styles.errorBanner}>
@@ -223,11 +378,31 @@ export function AuthKycScreen({
               {infoMessage ? (
                 <View style={styles.infoBanner}>
                   <Text style={styles.infoText}>{infoMessage}</Text>
+                  {whatsappDeepLink ? (
+                    <TouchableOpacity
+                      style={styles.waOpenBtn}
+                      onPress={() => void Linking.openURL(whatsappDeepLink)}
+                    >
+                      <MessageCircle size={14} color="#FFFFFF" />
+                      <Text style={styles.waOpenBtnText}>Open in WhatsApp</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               ) : null}
 
               {authStep === 'phone' ? (
                 <>
+                  <Text style={styles.inputLabel}>Captain Full Name (for signup)</Text>
+                  <View style={styles.nameInputWrap}>
+                    <User size={17} color="#64748B" />
+                    <TextInput
+                      style={styles.phoneInput}
+                      value={fullName}
+                      onChangeText={setFullName}
+                      placeholder="Your Full Name (optional)"
+                    />
+                  </View>
+
                   <Text style={styles.inputLabel}>Mobile Number</Text>
                   <View style={styles.phoneRow}>
                     <TextInput
@@ -252,15 +427,21 @@ export function AuthKycScreen({
                   </View>
 
                   <TouchableOpacity
-                    style={[styles.primaryButton, loading && styles.disabledButton]}
+                    style={[
+                      styles.primaryButton,
+                      channel === 'whatsapp' && styles.whatsappButton,
+                      loading && styles.disabledButton,
+                    ]}
                     onPress={handleSendOtp}
-                    disabled={loading}
+                    disabled={loading || googleLoading}
                   >
                     {loading ? (
                       <ActivityIndicator color="#FFFFFF" />
                     ) : (
                       <>
-                        <Text style={styles.primaryButtonText}>Send OTP</Text>
+                        <Text style={styles.primaryButtonText}>
+                          {channel === 'whatsapp' ? 'Send WhatsApp OTP' : 'Send SMS OTP'}
+                        </Text>
                         <ArrowRight size={18} color="#FFFFFF" />
                       </>
                     )}
@@ -303,6 +484,7 @@ export function AuthKycScreen({
                         setAuthStep('phone');
                         setOtp('');
                         setError(null);
+                        setWhatsappDeepLink(null);
                       }}
                     >
                       <Text style={styles.linkText}>Change Number</Text>
@@ -321,7 +503,7 @@ export function AuthKycScreen({
                   </View>
                 </>
               )}
-            </View>
+            </Animated.View>
           </>
         ) : (
           <>
@@ -774,5 +956,115 @@ const styles = StyleSheet.create({
     color: '#065F46',
     fontSize: 13,
     fontWeight: '600',
+  },
+  googleButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingVertical: 13,
+  },
+  googleIconBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#0F172A',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  googleIconText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  googleButtonText: {
+    color: '#0F172A',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginVertical: 14,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#E2E8F0',
+  },
+  dividerText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+    letterSpacing: 0.8,
+  },
+  channelRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  channelPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  channelPillWhatsappActive: {
+    backgroundColor: '#16A34A',
+    borderColor: '#16A34A',
+  },
+  channelPillSmsActive: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  channelPillText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  channelPillTextActive: {
+    color: '#FFFFFF',
+  },
+  nameInputWrap: {
+    height: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+  },
+  whatsappButton: {
+    backgroundColor: '#16A34A',
+  },
+  waOpenBtn: {
+    marginTop: 8,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#16A34A',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  waOpenBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

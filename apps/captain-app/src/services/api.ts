@@ -260,9 +260,17 @@ function extractBooking(data: unknown): BookingRecord {
 // Auth & KYC Endpoints
 // ============================================================================
 
-export async function sendOtp(
-  input: SendOtpInput
-): Promise<{ sent: boolean; expiresInSeconds?: number; devOtp?: string }> {
+export interface SendOtpResponse {
+  sent: boolean;
+  channel?: 'sms' | 'whatsapp';
+  expiresInSeconds?: number;
+  whatsappDispatched?: boolean;
+  whatsappDeepLink?: string;
+  whatsappOtp?: string;
+  devOtp?: string;
+}
+
+export async function sendOtp(input: SendOtpInput): Promise<SendOtpResponse> {
   const payload = sendOtpSchema.parse({ ...input, role: 'captain' });
   return request('/auth/send-otp', {
     method: 'POST',
@@ -280,6 +288,23 @@ export async function verifyOtp(input: VerifyOtpInput): Promise<AuthSessionRespo
   });
   await storage.saveSession(session);
   return session;
+}
+
+export async function firebaseLogin(idToken: string): Promise<AuthSessionResponse> {
+  const session = await request<AuthSessionResponse>('/auth/firebase-login', {
+    method: 'POST',
+    body: { idToken, role: 'captain' },
+    auth: false,
+  });
+  await storage.saveSession(session);
+  return session;
+}
+
+export function getGoogleMobileAuthUrl(redirectUri: string): string {
+  const base =
+    process.env.EXPO_PUBLIC_ADMIN_URL?.trim().replace(/\/+$/, '') ||
+    'https://ekride-admin-328117386234.asia-southeast1.run.app';
+  return `${base}/mobile-auth?redirect=${encodeURIComponent(redirectUri)}`;
 }
 
 export async function logout(): Promise<void> {

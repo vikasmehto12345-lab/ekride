@@ -65,7 +65,7 @@ export function createAuthRouter(ctx: AppContext): Router {
 
   router.post(
     '/auth/send-otp',
-    asyncHandler((req, res) => {
+    asyncHandler(async (req, res) => {
       const body = parseSchema(sendOtpSchema, req.body);
       const now = nowIso();
       const nowMs = Date.now();
@@ -134,20 +134,69 @@ export function createAuthRouter(ctx: AppContext): Router {
         )
         .run(id, body.countryCode, body.phone, body.role ?? null, codeHash, expiresAt, now);
 
+      const channel = body.channel ?? 'sms';
+      let whatsappDispatched = false;
+      const waToken = process.env.WHATSAPP_CLOUD_TOKEN?.trim();
+      const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+      const fullDigits = `${body.countryCode.replace(/\D/g, '')}${body.phone.replace(/\D/g, '')}`;
+
+      if (channel === 'whatsapp' && waToken && waPhoneId) {
+        try {
+          const waRes = await fetch(`https://graph.facebook.com/v20.0/${waPhoneId}/messages`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${waToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: fullDigits,
+              type: 'text',
+              text: {
+                body: `Ekride Login OTP: ${otpCode}. Valid for ${Math.round(ctx.config.otpExpirySeconds / 60)} minutes. Do not share with anyone.`,
+              },
+            }),
+          });
+          whatsappDispatched = waRes.ok;
+        } catch {
+          whatsappDispatched = false;
+        }
+      }
+
       const responseData: {
         sent: boolean;
+        channel: 'sms' | 'whatsapp';
         expiresInSeconds: number;
+        whatsappDispatched?: boolean;
+        whatsappDeepLink?: string;
+        whatsappOtp?: string;
         devOtp?: string;
       } = {
         sent: true,
+        channel,
         expiresInSeconds: ctx.config.otpExpirySeconds,
       };
+
+      if (channel === 'whatsapp') {
+        responseData.whatsappDispatched = whatsappDispatched;
+        responseData.whatsappDeepLink = `https://wa.me/${fullDigits}?text=${encodeURIComponent(
+          `Your Ekride login OTP is ${otpCode}`
+        )}`;
+        if (!whatsappDispatched) {
+          responseData.whatsappOtp = otpCode;
+        }
+      }
 
       if (ctx.config.isLocalDev) {
         responseData.devOtp = otpCode;
       }
 
-      sendSuccess(res, responseData, 200, 'OTP dispatched successfully');
+      sendSuccess(
+        res,
+        responseData,
+        200,
+        channel === 'whatsapp' ? 'WhatsApp OTP ready' : 'OTP dispatched successfully'
+      );
     })
   );
 
@@ -241,11 +290,12 @@ export function createAuthRouter(ctx: AppContext): Router {
             .prepare(
               `UPDATE users
                SET is_verified = 1,
+                   full_name = COALESCE(?, full_name),
                    fcm_token = COALESCE(?, fcm_token),
                    last_login_at = ?, updated_at = ?
                WHERE id = ?`
             )
-            .run(body.fcmToken ?? null, now, now, String(existingUser.id));
+            .run(body.fullName ?? null, body.fcmToken ?? null, now, now, String(existingUser.id));
 
           userRow = ctx.db
             .prepare('SELECT * FROM users WHERE id = ?')
@@ -264,14 +314,15 @@ export function createAuthRouter(ctx: AppContext): Router {
           ctx.db
             .prepare(
               `INSERT INTO users (
-                id, country_code, phone, role, fcm_token,
+                id, country_code, phone, full_name, role, fcm_token,
                 is_active, is_verified, referral_code, last_login_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
+              ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
             )
             .run(
               userId,
               body.countryCode,
               body.phone,
+              body.fullName ?? null,
               requestedRole,
               body.fcmToken ?? null,
               generateReferralCode(body.phone),
@@ -564,11 +615,14 @@ export function createAuthRouter(ctx: AppContext): Router {
         throw forbidden('Admin sign-in requires an authorized admin Google account', 'ADMIN_FORBIDDEN');
       }
 
-      const targetRole: UserRole = isBootstrapAdmin
-        ? 'super_admin'
-        : body.role === 'captain'
+      const targetRole: UserRole =
+        body.role === 'captain'
           ? 'captain'
-          : 'customer';
+          : body.role === 'customer'
+            ? 'customer'
+            : isBootstrapAdmin
+              ? 'super_admin'
+              : 'customer';
 
       const session = withTransaction(ctx.db, () => {
         let userRow = email
@@ -623,6 +677,23 @@ export function createAuthRouter(ctx: AppContext): Router {
           userRow = ctx.db
             .prepare('SELECT * FROM users WHERE id = ?')
             .get(String(userRow.id)) as Record<string, unknown>;
+        }
+
+        if (targetRole === 'captain') {
+          const existingCaptain = ctx.db
+            .prepare('SELECT id FROM captains WHERE user_id = ? LIMIT 1')
+            .get(String(userRow.id)) as { id: string } | undefined;
+          if (!existingCaptain) {
+            ctx.db
+              .prepare(
+                `INSERT INTO captains (
+                  id, user_id, vehicle_type, service_types, city,
+                  kyc_status, is_online, is_available, rating_avg, total_trips,
+                  created_at, updated_at
+                ) VALUES (?, ?, 'bike_standard', '["bike"]', 'Bengaluru', 'pending', 0, 1, 5.0, 0, ?, ?)`
+              )
+              .run(crypto.randomUUID(), String(userRow.id), now, now);
+          }
         }
 
         const authUser = mapAuthUser(userRow);

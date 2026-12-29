@@ -34,7 +34,7 @@ export function findCityPricing(
   vehicleType?: VehicleType
 ): CityPricing {
   const targetVehicle = resolveDefaultVehicleType(serviceType, vehicleType);
-  const row = db
+  const exactRow = db
     .prepare(
       `SELECT * FROM city_pricing
        WHERE LOWER(city) = LOWER(?) AND service_type = ? AND vehicle_type = ? AND is_active = 1
@@ -42,14 +42,28 @@ export function findCityPricing(
     )
     .get(city.trim(), serviceType, targetVehicle) as Record<string, unknown> | undefined;
 
-  if (!row) {
+  if (exactRow) {
+    return mapCityPricing(exactRow);
+  }
+
+  // Fallback to Pan-India default rate card (e.g., Bengaluru base pricing) so every city/town works automatically
+  const fallbackRow = db
+    .prepare(
+      `SELECT * FROM city_pricing
+       WHERE service_type = ? AND vehicle_type = ? AND is_active = 1
+       ORDER BY CASE WHEN LOWER(city) = 'bengaluru' THEN 0 ELSE 1 END, created_at ASC
+       LIMIT 1`
+    )
+    .get(serviceType, targetVehicle) as Record<string, unknown> | undefined;
+
+  if (!fallbackRow) {
     throw notFound(
       `No active pricing configured for ${city} (${serviceType}/${targetVehicle})`,
       'PRICING_NOT_FOUND'
     );
   }
 
-  return mapCityPricing(row);
+  return mapCityPricing(fallbackRow);
 }
 
 export function findTruckVehicle(db: DatabaseSync, vehicleType: VehicleType): TruckVehicle | null {

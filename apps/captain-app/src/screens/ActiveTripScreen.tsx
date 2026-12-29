@@ -33,6 +33,8 @@ import {
   verifyParcelDeliveryOtp,
   verifyParcelPickupOtp,
 } from '../services/api';
+import { EkrideMap } from '../components/EkrideMap';
+import { fetchRouteCoordinates, openGoogleMapsNavigation } from '../services/geo';
 
 interface ActiveTripScreenProps {
   booking: BookingRecord | null;
@@ -75,6 +77,17 @@ export function ActiveTripScreen({
     heading: 0,
     speedKmh: 0,
   });
+  const [routeCoordinates, setRouteCoordinates] = useState<[number, number][]>([]);
+
+  useEffect(() => {
+    if (!booking) return;
+    void fetchRouteCoordinates(
+      { lat: booking.pickupLat, lng: booking.pickupLng },
+      { lat: booking.dropLat, lng: booking.dropLng }
+    ).then((res) => {
+      setRouteCoordinates(res.coordinates);
+    });
+  }, [booking?.id, booking?.pickupLat, booking?.pickupLng, booking?.dropLat, booking?.dropLng]);
 
   const isTripActive =
     Boolean(booking) &&
@@ -343,6 +356,34 @@ export function ActiveTripScreen({
           <Text style={styles.infoText}>{infoMessage}</Text>
         </View>
       ) : null}
+
+      {/* Live Navigation Map */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.cardTitle}>Live Trip Map</Text>
+          <TouchableOpacity
+            style={styles.gmapsNavBtn}
+            onPress={() => {
+              const goingToPickup =
+                booking.status === 'assigned' || booking.status === 'arriving';
+              const dest = goingToPickup
+                ? { lat: booking.pickupLat, lng: booking.pickupLng }
+                : { lat: booking.dropLat, lng: booking.dropLng };
+              openGoogleMapsNavigation(latestCoordsRef.current, dest);
+            }}
+          >
+            <Navigation size={13} color="#FFFFFF" />
+            <Text style={styles.gmapsNavText}>Google Maps</Text>
+          </TouchableOpacity>
+        </View>
+        <EkrideMap
+          pickup={{ lat: booking.pickupLat, lng: booking.pickupLng, label: 'Pickup' }}
+          drop={{ lat: booking.dropLat, lng: booking.dropLng, label: 'Drop' }}
+          captain={latestCoordsRef.current}
+          routeCoordinates={routeCoordinates}
+          height={215}
+        />
+      </View>
 
       {/* Trip Header & Stepper */}
       <View style={styles.card}>
@@ -927,5 +968,19 @@ const styles = StyleSheet.create({
     color: '#065F46',
     fontSize: 12,
     fontWeight: '600',
+  },
+  gmapsNavBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  gmapsNavText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

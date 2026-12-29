@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Modal,
   ScrollView,
   StyleSheet,
@@ -39,6 +40,7 @@ import {
   withdrawWallet,
   type CaptainEarningsSummary,
 } from '../services/api';
+import { EkrideMap } from '../components/EkrideMap';
 
 const IS_DEV =
   typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
@@ -308,6 +310,30 @@ export function EarningsRequestsScreen({
           <Text style={styles.infoText}>{infoMessage}</Text>
         </View>
       ) : null}
+
+      {/* Live Captain Duty Radar Map */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.cardTitle}>Live Duty Map</Text>
+          <Text style={styles.refreshText}>
+            {isOnline ? '● Scanning Nearby' : 'Offline'}
+          </Text>
+        </View>
+        <EkrideMap
+          captain={{ lat: coords.lat, lng: coords.lng, label: 'You' }}
+          pickup={
+            offers[0]
+              ? { lat: offers[0].pickup.lat, lng: offers[0].pickup.lng, label: 'Pickup' }
+              : null
+          }
+          drop={
+            offers[0]
+              ? { lat: offers[0].drop.lat, lng: offers[0].drop.lng, label: 'Drop' }
+              : null
+          }
+          height={200}
+        />
+      </View>
 
       {/* Earnings Summary Card */}
       <View style={styles.card}>

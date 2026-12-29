@@ -1,12 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  LayoutAnimation,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   TouchableOpacity,
+  UIManager,
   View,
 } from 'react-native';
 import * as Location from 'expo-location';
@@ -21,6 +25,7 @@ import {
   Package,
   Plus,
   RefreshCw,
+  Search,
   Tag,
   Truck,
 } from 'lucide-react-native';
@@ -51,6 +56,17 @@ import {
   getTruckVehicles,
   saveAddress,
 } from '../services/api';
+import { EkrideMap } from '../components/EkrideMap';
+import {
+  fetchRouteAndDistance,
+  reverseGeocode,
+  searchPlaces,
+  type PlaceSuggestion,
+} from '../services/geo';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 interface HomeScreenProps {
   userPhone?: string;
@@ -194,6 +210,16 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
   const [bookingLoading, setBookingLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Interactive Map, Route & Place Search
+  const [mapSelectionMode, setMapSelectionMode] = useState<'pickup' | 'drop' | 'view'>('drop');
+  const [routeCoordinates, setRouteCoordinates] = useState<[number, number][]>([]);
+  const [routeDistanceKm, setRouteDistanceKm] = useState<number | null>(null);
+  const [routeDurationMin, setRouteDurationMin] = useState<number | null>(null);
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const farePulseAnim = useRef(new Animated.Value(1)).current;
 
   const loadAddressesAndTrucks = useCallback(async () => {
     setLoadingAddresses(true);
@@ -369,8 +395,85 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
   }, [handleEstimateFare]);
 
   useEffect(() => {
-    void estimateFnRef.current(true);
-  }, [serviceType, vehicleType, helperCount]);
+    const pLat = Number(pickupLat);
+    const pLng = Number(pickupLng);
+    const dLat = Number(dropLat);
+    const dLng = Number(dropLng);
+    if (!Number.isFinite(pLat) || !Number.isFinite(pLng) || !Number.isFinite(dLat) || !Number.isFinite(dLng)) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        const route = await fetchRouteAndDistance(
+          { lat: pLat, lng: pLng },
+          { lat: dLat, lng: dLng }
+        );
+        setRouteCoordinates(route.coordinates);
+        setRouteDistanceKm(route.distanceKm);
+        setRouteDurationMin(route.durationMin);
+        await estimateFnRef.current(true);
+        Animated.sequence([
+          Animated.timing(farePulseAnim, { toValue: 1.03, duration: 130, useNativeDriver: true }),
+          Animated.spring(farePulseAnim, { toValue: 1, friction: 6, useNativeDriver: true }),
+        ]).start();
+      })();
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [pickupLat, pickupLng, dropLat, dropLng, serviceType, vehicleType, helperCount, farePulseAnim]);
+
+  const handleMapTap = async (point: { lat: number; lng: number }) => {
+    if (mapSelectionMode === 'view') return;
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    const target = mapSelectionMode;
+    const geo = await reverseGeocode(point.lat, point.lng);
+    if (target === 'pickup') {
+      setPickupLat(point.lat.toFixed(6));
+      setPickupLng(point.lng.toFixed(6));
+      setPickupAddress(geo.address);
+      if (geo.city && geo.city !== 'India') setCity(geo.city);
+      setStatusMessage(`Pickup pinned: ${geo.address}`);
+    } else {
+      setDropLat(point.lat.toFixed(6));
+      setDropLng(point.lng.toFixed(6));
+      setDropAddress(geo.address);
+      setStatusMessage(`Drop pinned: ${geo.address}`);
+    }
+  };
+
+  const handlePlaceSearch = async (query: string) => {
+    setPlaceQuery(query);
+    if (query.trim().length < 3) {
+      setPlaceResults([]);
+      return;
+    }
+    setSearchingPlaces(true);
+    try {
+      const results = await searchPlaces(query);
+      setPlaceResults(results);
+    } finally {
+      setSearchingPlaces(false);
+    }
+  };
+
+  const applyPlaceSuggestion = (item: PlaceSuggestion) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    const target = mapSelectionMode === 'pickup' ? 'pickup' : 'drop';
+    if (target === 'pickup') {
+      setPickupAddress(item.shortName);
+      setPickupLat(item.lat.toFixed(6));
+      setPickupLng(item.lng.toFixed(6));
+      if (item.city && item.city !== 'India') setCity(item.city);
+    } else {
+      setDropAddress(item.shortName);
+      setDropLat(item.lat.toFixed(6));
+      setDropLng(item.lng.toFixed(6));
+    }
+    setPlaceQuery('');
+    setPlaceResults([]);
+    setStatusMessage(`${target === 'pickup' ? 'Pickup' : 'Drop'} set to ${item.shortName}`);
+  };
 
   const handleBookNow = async () => {
     setError(null);
@@ -552,6 +655,126 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
           <Text style={styles.infoText}>{statusMessage}</Text>
         </View>
       ) : null}
+
+      {/* Interactive Map + Place Search + Auto Distance & Fare */}
+      <View style={styles.card}>
+        <View style={styles.mapToolbar}>
+          <Text style={styles.cardTitle}>Live Map Selection</Text>
+          <View style={styles.targetToggle}>
+            <TouchableOpacity
+              style={[
+                styles.targetPill,
+                mapSelectionMode === 'pickup' && styles.targetPillPickupActive,
+              ]}
+              onPress={() => setMapSelectionMode('pickup')}
+            >
+              <Text
+                style={[
+                  styles.targetPillText,
+                  mapSelectionMode === 'pickup' && styles.targetPillTextActive,
+                ]}
+              >
+                Pin Pickup
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.targetPill,
+                mapSelectionMode === 'drop' && styles.targetPillDropActive,
+              ]}
+              onPress={() => setMapSelectionMode('drop')}
+            >
+              <Text
+                style={[
+                  styles.targetPillText,
+                  mapSelectionMode === 'drop' && styles.targetPillTextActive,
+                ]}
+              >
+                Pin Drop
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={styles.searchBarWrap}>
+          <Search size={16} color="#64748B" />
+          <TextInput
+            style={styles.searchInput}
+            value={placeQuery}
+            onChangeText={(q) => void handlePlaceSearch(q)}
+            placeholder={`Search ${mapSelectionMode === 'pickup' ? 'Pickup' : 'Drop'} place (e.g. Samastipur railway station)`}
+          />
+          {searchingPlaces ? <ActivityIndicator size="small" color="#2563EB" /> : null}
+        </View>
+
+        {placeResults.length > 0 ? (
+          <View style={styles.searchDropdown}>
+            {placeResults.map((item, idx) => (
+              <TouchableOpacity
+                key={`${item.lat}-${item.lng}-${idx}`}
+                style={styles.searchResultItem}
+                onPress={() => applyPlaceSuggestion(item)}
+              >
+                <MapPin size={14} color="#2563EB" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.searchResultTitle} numberOfLines={1}>
+                    {item.shortName}
+                  </Text>
+                  <Text style={styles.searchResultSub} numberOfLines={1}>
+                    {item.displayName}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
+        <EkrideMap
+          pickup={
+            Number.isFinite(Number(pickupLat)) && Number.isFinite(Number(pickupLng))
+              ? { lat: Number(pickupLat), lng: Number(pickupLng), label: 'Pickup' }
+              : null
+          }
+          drop={
+            Number.isFinite(Number(dropLat)) && Number.isFinite(Number(dropLng))
+              ? { lat: Number(dropLat), lng: Number(dropLng), label: 'Drop' }
+              : null
+          }
+          routeCoordinates={routeCoordinates}
+          selectionMode={mapSelectionMode}
+          height={235}
+          onMapTap={(pt) => void handleMapTap(pt)}
+        />
+
+        <Animated.View
+          style={[styles.autoSummaryBar, { transform: [{ scale: farePulseAnim }] }]}
+        >
+          <View style={styles.autoSummaryStat}>
+            <Text style={styles.autoSummaryLabel}>Distance</Text>
+            <Text style={styles.autoSummaryValue}>
+              {fareEstimate ? `${fareEstimate.distanceKm} km` : routeDistanceKm ? `${routeDistanceKm} km` : '--'}
+            </Text>
+          </View>
+          <View style={styles.autoSummaryDivider} />
+          <View style={styles.autoSummaryStat}>
+            <Text style={styles.autoSummaryLabel}>Est. Time</Text>
+            <Text style={styles.autoSummaryValue}>
+              {fareEstimate ? `${fareEstimate.durationMin} min` : routeDurationMin ? `${routeDurationMin} min` : '--'}
+            </Text>
+          </View>
+          <View style={styles.autoSummaryDivider} />
+          <View style={styles.autoSummaryStat}>
+            <Text style={styles.autoSummaryLabel}>Auto Fare</Text>
+            <Text style={[styles.autoSummaryValue, { color: '#2563EB' }]}>
+              {estimating
+                ? '...'
+                : fareEstimate
+                  ? `${fareEstimate.currency} ${fareEstimate.totalFare}`
+                  : '--'}
+            </Text>
+          </View>
+        </Animated.View>
+      </View>
 
       {/* Saved Addresses Picker */}
       <View style={styles.card}>
@@ -1226,8 +1449,10 @@ const styles = StyleSheet.create({
   },
   cardHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 10,
   },
   cardTitle: {
@@ -1611,5 +1836,94 @@ const styles = StyleSheet.create({
     color: '#065F46',
     fontSize: 12,
     fontWeight: '600',
+  },
+  mapToolbar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  targetPillPickupActive: {
+    backgroundColor: '#16A34A',
+  },
+  targetPillDropActive: {
+    backgroundColor: '#DC2626',
+  },
+  searchBarWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    backgroundColor: '#F8FAFC',
+    marginBottom: 10,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#0F172A',
+  },
+  searchDropdown: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  searchResultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  searchResultTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  searchResultSub: {
+    fontSize: 11,
+    color: '#64748B',
+  },
+  autoSummaryBar: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  autoSummaryStat: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  autoSummaryDivider: {
+    width: 1,
+    height: 26,
+    backgroundColor: '#CBD5E1',
+  },
+  autoSummaryLabel: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  autoSummaryValue: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginTop: 2,
   },
 });
