@@ -63,12 +63,14 @@ jobs:
           npx expo prebuild --platform android --no-install
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.main='index.ts';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
           sed -i 's/1\.9\.24/1.9.25/g' android/build.gradle
+          echo "" >> android/gradle.properties
+          echo "android.kotlinVersion=1.9.25" >> android/gradle.properties
 
       - name: Build Android Release APK
         working-directory: ${{ matrix.app.dir }}/android
         env:
           NODE_ENV: production
-        run: ./gradlew assembleRelease -PkotlinVersion=1.9.25 --no-daemon
+        run: ./gradlew assembleRelease -Pandroid.kotlinVersion=1.9.25 --no-daemon
 
       - name: Prepare APK artifact
         run: |
