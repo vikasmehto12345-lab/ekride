@@ -362,6 +362,9 @@ export interface CaptainEarningsSummary {
   completedTrips: number;
   ratingAvg: number;
   currency: string;
+  cashInHand?: number;
+  cashLimit?: number;
+  cashLimitBlocked?: boolean;
   isOnline: boolean;
   kycStatus: KycStatus;
   captainProfile?: CaptainProfile | null;
@@ -503,6 +506,9 @@ export async function getCaptainEarnings(): Promise<CaptainEarningsSummary> {
     ),
     ratingAvg: Number(summary?.ratingAvg ?? raw.ratingAvg ?? raw.rating ?? captainProfile?.ratingAvg ?? 5),
     currency: String(summary?.currency ?? wallet?.currency ?? raw.currency ?? 'INR'),
+    cashInHand: Number(summary?.cashInHand ?? raw.cashInHand ?? 0),
+    cashLimit: Number(summary?.cashLimit ?? 1000),
+    cashLimitBlocked: Boolean(summary?.cashLimitBlocked ?? Number(summary?.cashInHand ?? 0) >= 1000),
     isOnline: Boolean(raw.isOnline ?? captainProfile?.isOnline ?? false),
     kycStatus: (raw.kycStatus ?? captainProfile?.kycStatus ?? 'pending') as KycStatus,
     captainProfile,

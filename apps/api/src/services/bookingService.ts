@@ -450,11 +450,26 @@ export function transitionBookingStatus(
 
       if (row.captain_id) {
         const capId = String(row.captain_id);
-        ctx.db
-          .prepare(
-            'UPDATE captains SET is_available = 1, total_trips = total_trips + 1, updated_at = ? WHERE id = ?'
-          )
-          .run(now, capId);
+        const isCashPayment = String(row.payment_method) === 'cash';
+        if (isCashPayment) {
+          ctx.db
+            .prepare(
+              `UPDATE captains
+               SET is_available = 1,
+                   total_trips = total_trips + 1,
+                   cash_in_hand = ROUND(COALESCE(cash_in_hand, 0) + ?, 2),
+                   is_online = CASE WHEN COALESCE(cash_in_hand, 0) + ? >= 1000 THEN 0 ELSE is_online END,
+                   updated_at = ?
+               WHERE id = ?`
+            )
+            .run(finalFare, finalFare, now, capId);
+        } else {
+          ctx.db
+            .prepare(
+              'UPDATE captains SET is_available = 1, total_trips = total_trips + 1, updated_at = ? WHERE id = ?'
+            )
+            .run(now, capId);
+        }
 
         const capUser = ctx.db
           .prepare('SELECT user_id FROM captains WHERE id = ?')

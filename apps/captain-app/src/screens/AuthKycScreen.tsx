@@ -279,8 +279,8 @@ export function AuthKycScreen({
               </Text>
               <Text style={styles.cardDescription}>
                 {authStep === 'phone'
-                  ? 'Continue with Google or receive an instant OTP on WhatsApp / Phone.'
-                  : `Enter the OTP sent via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} to ${countryCode} ${phone}`}
+                  ? 'Continue with Google or verify via WhatsApp OTP.'
+                  : `Enter the WhatsApp OTP sent to ${countryCode} ${phone}`}
               </Text>
 
               {authStep === 'phone' ? (
@@ -304,49 +304,8 @@ export function AuthKycScreen({
 
                   <View style={styles.dividerRow}>
                     <View style={styles.dividerLine} />
-                    <Text style={styles.dividerText}>OR USE OTP</Text>
+                    <Text style={styles.dividerText}>OR WHATSAPP OTP</Text>
                     <View style={styles.dividerLine} />
-                  </View>
-
-                  <View style={styles.channelRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.channelPill,
-                        channel === 'whatsapp' && styles.channelPillWhatsappActive,
-                      ]}
-                      onPress={() => setChannel('whatsapp')}
-                    >
-                      <MessageCircle
-                        size={15}
-                        color={channel === 'whatsapp' ? '#FFFFFF' : '#15803D'}
-                      />
-                      <Text
-                        style={[
-                          styles.channelPillText,
-                          channel === 'whatsapp' && styles.channelPillTextActive,
-                        ]}
-                      >
-                        WhatsApp OTP
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.channelPill,
-                        channel === 'sms' && styles.channelPillSmsActive,
-                      ]}
-                      onPress={() => setChannel('sms')}
-                    >
-                      <Smartphone size={15} color={channel === 'sms' ? '#FFFFFF' : '#059669'} />
-                      <Text
-                        style={[
-                          styles.channelPillText,
-                          channel === 'sms' && styles.channelPillTextActive,
-                        ]}
-                      >
-                        Phone OTP
-                      </Text>
-                    </TouchableOpacity>
                   </View>
                 </>
               ) : null}

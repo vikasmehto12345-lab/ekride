@@ -300,6 +300,14 @@ export function createCaptainRouter(ctx: AppContext): Router {
         );
       }
 
+      const cashInHand = roundMoney(Number(captainRow.cash_in_hand ?? 0));
+      if (body.isOnline && cashInHand >= 1000) {
+        throw forbidden(
+          `Cash limit ₹1,000 reached (₹${cashInHand.toFixed(0)} in hand). Please deposit cash with Ekride Admin to unlock your ID.`,
+          'CASH_LIMIT_EXCEEDED'
+        );
+      }
+
       ctx.db
         .prepare(
           `UPDATE captains
@@ -412,6 +420,8 @@ export function createCaptainRouter(ctx: AppContext): Router {
         )
         .all(String(walletRow.id)) as Record<string, unknown>[];
 
+      const cashInHand = roundMoney(Number(captainRow.cash_in_hand ?? 0));
+
       sendSuccess(res, {
         captain,
         wallet: mapWallet(walletRow),
@@ -422,6 +432,9 @@ export function createCaptainRouter(ctx: AppContext): Router {
           todayEarnings: roundMoney(todayStats.total),
           weekEarnings: roundMoney(weekStats.total),
           totalEarnings: roundMoney(allTimeEarningStats.total),
+          cashInHand,
+          cashLimit: 1000,
+          cashLimitBlocked: cashInHand >= 1000,
           ratingAvg: captain.ratingAvg,
           currency: 'INR',
         },

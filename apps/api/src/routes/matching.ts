@@ -259,6 +259,13 @@ export function createMatchingRouter(ctx: AppContext): Router {
       if (String(captain.kyc_status) !== 'approved') {
         throw forbidden('Captain KYC must be approved before accepting bookings', 'KYC_NOT_APPROVED');
       }
+      const cashInHand = Number(captain.cash_in_hand ?? 0);
+      if (cashInHand >= 1000) {
+        throw forbidden(
+          `Cash limit ₹1,000 reached (₹${cashInHand.toFixed(0)} in hand). Deposit cash with Ekride Admin to unlock your ID.`,
+          'CASH_LIMIT_EXCEEDED'
+        );
+      }
       if (Number(captain.is_online) !== 1) {
         throw forbidden('Captain must be online before accepting bookings', 'CAPTAIN_OFFLINE');
       }

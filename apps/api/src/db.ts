@@ -455,6 +455,11 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   });
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  try {
+    db.exec('ALTER TABLE captains ADD COLUMN cash_in_hand REAL NOT NULL DEFAULT 0;');
+  } catch {
+    // Column already exists
+  }
   return db;
 }
 

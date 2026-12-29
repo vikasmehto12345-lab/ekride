@@ -346,6 +346,8 @@ export const fareEstimateSchema = z.object({
   vehicleType: vehicleTypeSchema.optional(),
   pickup: geoCoordinatesSchema.extend({ address: z.string().optional() }),
   drop: geoCoordinatesSchema.extend({ address: z.string().optional() }),
+  distanceKm: z.number().positive().max(2000).optional(),
+  durationMin: z.number().positive().max(5000).optional(),
   couponCode: z.string().trim().max(40).optional(),
   scheduledAt: z.string().datetime().optional(),
   helperCount: z.number().int().min(0).max(4).default(0),

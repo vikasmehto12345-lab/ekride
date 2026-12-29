@@ -325,62 +325,72 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
     setStatusMessage(`Applied ${addr.customLabel || addr.label} to ${addressTarget}`);
   };
 
-  const handleEstimateFare = useCallback(async (silent = false) => {
-    const pLat = Number(pickupLat);
-    const pLng = Number(pickupLng);
-    const dLat = Number(dropLat);
-    const dLng = Number(dropLng);
+  const handleEstimateFare = useCallback(
+    async (
+      silent = false,
+      overrideRoute?: { distanceKm?: number; durationMin?: number }
+    ) => {
+      const pLat = Number(pickupLat);
+      const pLng = Number(pickupLng);
+      const dLat = Number(dropLat);
+      const dLng = Number(dropLng);
 
-    const parsed = fareEstimateSchema.safeParse({
-      city: city.trim(),
+      const parsed = fareEstimateSchema.safeParse({
+        city: city.trim(),
+        serviceType,
+        vehicleType,
+        pickup: { lat: pLat, lng: pLng, address: pickupAddress.trim() },
+        drop: { lat: dLat, lng: dLng, address: dropAddress.trim() },
+        distanceKm: overrideRoute?.distanceKm ?? routeDistanceKm ?? undefined,
+        durationMin: overrideRoute?.durationMin ?? routeDurationMin ?? undefined,
+        couponCode: couponCode.trim() ? couponCode.trim().toUpperCase() : undefined,
+        helperCount: serviceType === 'truck' ? helperCount : 0,
+        weightKg:
+          serviceType === 'parcel'
+            ? Number(weightKg) || undefined
+            : serviceType === 'truck'
+              ? Number(estimatedWeightKg) || undefined
+              : undefined,
+      });
+
+      if (!parsed.success) {
+        if (!silent) {
+          setError(parsed.error.errors[0]?.message ?? 'Invalid route or estimate fields');
+        }
+        return;
+      }
+
+      setEstimating(true);
+      if (!silent) setError(null);
+      try {
+        const estimate = await estimateFare(parsed.data);
+        setFareEstimate(estimate);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof ApiClientError ? err.message : 'Could not fetch fare estimate');
+        }
+      } finally {
+        setEstimating(false);
+      }
+    },
+    [
+      city,
+      couponCode,
+      dropAddress,
+      dropLat,
+      dropLng,
+      estimatedWeightKg,
+      helperCount,
+      pickupAddress,
+      pickupLat,
+      pickupLng,
+      routeDistanceKm,
+      routeDurationMin,
       serviceType,
       vehicleType,
-      pickup: { lat: pLat, lng: pLng, address: pickupAddress.trim() },
-      drop: { lat: dLat, lng: dLng, address: dropAddress.trim() },
-      couponCode: couponCode.trim() ? couponCode.trim().toUpperCase() : undefined,
-      helperCount: serviceType === 'truck' ? helperCount : 0,
-      weightKg:
-        serviceType === 'parcel'
-          ? Number(weightKg) || undefined
-          : serviceType === 'truck'
-            ? Number(estimatedWeightKg) || undefined
-            : undefined,
-    });
-
-    if (!parsed.success) {
-      if (!silent) {
-        setError(parsed.error.errors[0]?.message ?? 'Invalid route or estimate fields');
-      }
-      return;
-    }
-
-    setEstimating(true);
-    if (!silent) setError(null);
-    try {
-      const estimate = await estimateFare(parsed.data);
-      setFareEstimate(estimate);
-    } catch (err) {
-      if (!silent) {
-        setError(err instanceof ApiClientError ? err.message : 'Could not fetch fare estimate');
-      }
-    } finally {
-      setEstimating(false);
-    }
-  }, [
-    city,
-    couponCode,
-    dropAddress,
-    dropLat,
-    dropLng,
-    estimatedWeightKg,
-    helperCount,
-    pickupAddress,
-    pickupLat,
-    pickupLng,
-    serviceType,
-    vehicleType,
-    weightKg,
-  ]);
+      weightKg,
+    ]
+  );
 
   const estimateFnRef = React.useRef(handleEstimateFare);
   useEffect(() => {
@@ -405,7 +415,10 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
         setRouteCoordinates(route.coordinates);
         setRouteDistanceKm(route.distanceKm);
         setRouteDurationMin(route.durationMin);
-        await estimateFnRef.current(true);
+        await estimateFnRef.current(true, {
+          distanceKm: route.distanceKm,
+          durationMin: route.durationMin,
+        });
         Animated.sequence([
           Animated.timing(farePulseAnim, { toValue: 1.03, duration: 130, useNativeDriver: true }),
           Animated.spring(farePulseAnim, { toValue: 1, friction: 6, useNativeDriver: true }),
@@ -414,7 +427,7 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
     }, 350);
 
     return () => clearTimeout(timer);
-  }, [pickupLat, pickupLng, dropLat, dropLng, serviceType, vehicleType, helperCount, farePulseAnim]);
+  }, [pickupLat, pickupLng, dropLat, dropLng, serviceType, vehicleType, helperCount, couponCode, farePulseAnim]);
 
   const placeSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dropSuggestions, setDropSuggestions] = useState<PlaceSuggestion[]>([]);

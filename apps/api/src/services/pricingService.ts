@@ -148,6 +148,8 @@ export function computeFare(
     vehicleType?: VehicleType;
     pickup: GeoPoint;
     drop: GeoPoint;
+    distanceKm?: number;
+    durationMin?: number;
     helperCount?: number;
     couponCode?: string;
     scheduledAt?: string;
@@ -188,6 +190,8 @@ export function computeFare(
     pricing,
     pickup: params.pickup,
     drop: params.drop,
+    distanceKm: params.distanceKm,
+    durationMin: params.durationMin,
     helperCount,
     helperChargePerPerson: truckVehicle?.helperChargePerPerson ?? 0,
     coupon: coupon

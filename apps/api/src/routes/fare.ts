@@ -29,6 +29,8 @@ export function createFareRouter(ctx: AppContext): Router {
         vehicleType: body.vehicleType,
         pickup: body.pickup,
         drop: body.drop,
+        distanceKm: body.distanceKm,
+        durationMin: body.durationMin,
         helperCount: body.helperCount,
         couponCode: body.couponCode,
         scheduledAt: body.scheduledAt,

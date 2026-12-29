@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { z } from 'zod';
 import {
   adminRefundSchema,
   approveCaptainSchema,
@@ -483,6 +484,47 @@ export function createAdminRouter(ctx: AppContext): Router {
       });
 
       sendSuccess(res, updated, 200, 'Refund issued successfully');
+    })
+  );
+
+  router.post(
+    '/admin/captain/settle-cash',
+    requireAdmin,
+    asyncHandler((req, res) => {
+      const settleSchema = z.object({
+        captainId: z.string().uuid(),
+        amount: z.number().positive().optional(),
+      });
+      const body = parseSchema(settleSchema, req.body);
+      const now = nowIso();
+
+      const capRow = ctx.db
+        .prepare('SELECT id, cash_in_hand FROM captains WHERE id = ? LIMIT 1')
+        .get(body.captainId) as { id: string; cash_in_hand: number } | undefined;
+
+      if (!capRow) {
+        throw notFound('Captain not found');
+      }
+
+      const currentCash = roundMoney(Number(capRow.cash_in_hand ?? 0));
+      const nextCash =
+        body.amount !== undefined ? Math.max(0, roundMoney(currentCash - body.amount)) : 0;
+
+      ctx.db
+        .prepare('UPDATE captains SET cash_in_hand = ?, updated_at = ? WHERE id = ?')
+        .run(nextCash, now, body.captainId);
+
+      sendSuccess(
+        res,
+        {
+          captainId: body.captainId,
+          previousCashInHand: currentCash,
+          cashInHand: nextCash,
+          unlocked: nextCash < 1000,
+        },
+        200,
+        'Captain cash settled successfully'
+      );
     })
   );
 

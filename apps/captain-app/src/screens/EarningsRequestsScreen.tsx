@@ -370,6 +370,57 @@ export function EarningsRequestsScreen({
             </View>
           </View>
         </View>
+
+        <View
+          style={{
+            marginTop: 12,
+            padding: 12,
+            borderRadius: 12,
+            backgroundColor: earnings?.cashLimitBlocked ? '#FEF2F2' : '#F8FAFC',
+            borderWidth: 1,
+            borderColor: earnings?.cashLimitBlocked ? '#FECACA' : '#E2E8F0',
+          }}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }}>
+              Cash in Hand (Daily Cap)
+            </Text>
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: '800',
+                color: earnings?.cashLimitBlocked ? '#DC2626' : '#059669',
+              }}
+            >
+              INR {(earnings?.cashInHand ?? 0).toFixed(0)} / {earnings?.cashLimit ?? 1000}
+            </Text>
+          </View>
+          <View
+            style={{
+              height: 7,
+              backgroundColor: '#E2E8F0',
+              borderRadius: 999,
+              marginTop: 8,
+              overflow: 'hidden',
+            }}
+          >
+            <View
+              style={{
+                height: '100%',
+                width: `${Math.min(
+                  100,
+                  Math.round(((earnings?.cashInHand ?? 0) / (earnings?.cashLimit ?? 1000)) * 100)
+                )}%`,
+                backgroundColor: earnings?.cashLimitBlocked ? '#DC2626' : '#10B981',
+              }}
+            />
+          </View>
+          <Text style={{ fontSize: 11, color: earnings?.cashLimitBlocked ? '#B91C1C' : '#64748B', marginTop: 6 }}>
+            {earnings?.cashLimitBlocked
+              ? 'ID locked: ₹1,000 cash limit reached. Deposit cash with Ekride Admin to unlock.'
+              : 'Online payments auto-settle to your wallet after commission.'}
+          </Text>
+        </View>
       </View>
 
       {/* Wallet Balance & Withdraw */}
