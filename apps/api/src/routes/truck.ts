@@ -12,11 +12,20 @@ export function createTruckRouter(ctx: AppContext): Router {
 
   router.get(
     '/truck/vehicles',
-    asyncHandler((_req, res) => {
+    asyncHandler(async (_req, res) => {
+      const cacheKey = 'truck:vehicles:active';
+      const cached = await ctx.cache.getJson<ReturnType<typeof mapTruckVehicle>[]>(cacheKey);
+      if (cached) {
+        sendSuccess(res, cached);
+        return;
+      }
+
       const rows = ctx.db
         .prepare('SELECT * FROM truck_vehicles WHERE is_active = 1 ORDER BY capacity_kg ASC')
         .all() as Record<string, unknown>[];
-      sendSuccess(res, rows.map(mapTruckVehicle));
+      const mapped = rows.map(mapTruckVehicle);
+      await ctx.cache.setJson(cacheKey, mapped, 300);
+      sendSuccess(res, mapped);
     })
   );
 

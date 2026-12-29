@@ -138,10 +138,36 @@ export function createTrackingRouter(ctx: AppContext): Router {
           timestamp: now,
         };
 
+        void ctx.cache.setJson(`tracking:booking:${event.bookingId}`, event, 30);
+        void ctx.cache.setJson(
+          `captain:loc:${captainRow.id}`,
+          {
+            captainId: captainRow.id,
+            lat: body.lat,
+            lng: body.lng,
+            heading: body.heading ?? null,
+            speedKmh: body.speedKmh ?? null,
+            updatedAt: now,
+          },
+          120
+        );
         ctx.trackingHub.broadcast(event.bookingId, event);
         sendSuccess(res, event, 200, 'Location updated and broadcast');
         return;
       }
+
+      void ctx.cache.setJson(
+        `captain:loc:${captainRow.id}`,
+        {
+          captainId: captainRow.id,
+          lat: body.lat,
+          lng: body.lng,
+          heading: body.heading ?? null,
+          speedKmh: body.speedKmh ?? null,
+          updatedAt: now,
+        },
+        120
+      );
 
       sendSuccess(res, {
         captainId: captainRow.id,

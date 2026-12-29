@@ -541,24 +541,66 @@ export async function cancelBooking(
 // Payments, Wallet, Ratings & Support Endpoints
 // ============================================================================
 
-export async function createPayment(input: CreatePaymentInput): Promise<PaymentRecord> {
+export interface PaymentCheckoutPayload extends PaymentRecord {
+  amountPaise?: number;
+  checkoutUrl?: string;
+  upiIntentUrl?: string;
+}
+
+export interface CityZoneInfo {
+  id: string;
+  city: string;
+  centerLat: number;
+  centerLng: number;
+  serviceRadiusKm: number;
+  isActive: boolean;
+  isLocked: boolean;
+  lockExclusive: boolean;
+  cityHeadName: string | null;
+}
+
+export async function getActiveZones(): Promise<CityZoneInfo[]> {
+  const data = await request<
+    CityZoneInfo[] | { lockedCity?: CityZoneInfo | null; zones?: CityZoneInfo[] }
+  >('/zones/active', { auth: false });
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.zones)) return data.zones;
+  return [];
+}
+
+export async function getBookingPayment(
+  bookingId: string
+): Promise<PaymentCheckoutPayload | null> {
+  const data = await request<PaymentCheckoutPayload | null>(
+    `/payments/booking/${encodeURIComponent(bookingId)}`
+  );
+  return data ?? null;
+}
+
+export async function createPayment(input: CreatePaymentInput): Promise<PaymentCheckoutPayload> {
   const payload = createPaymentSchema.parse(input);
-  const data = await request<PaymentRecord | { payment: PaymentRecord }>('/payments/create', {
-    method: 'POST',
-    body: payload,
-  });
+  const data = await request<PaymentCheckoutPayload | { payment: PaymentCheckoutPayload }>(
+    '/payments/create',
+    {
+      method: 'POST',
+      body: payload,
+    }
+  );
   if (data && typeof data === 'object' && 'payment' in data) {
     return data.payment;
   }
   return data;
 }
 
-export async function verifyPayment(payload: VerifyPaymentPayload): Promise<PaymentRecord> {
+export async function verifyPayment(payload: VerifyPaymentPayload): Promise<PaymentCheckoutPayload> {
   const validated = verifyPaymentSchema.parse(payload);
-  const data = await request<PaymentRecord | { payment: PaymentRecord }>('/payments/verify', {
-    method: 'POST',
-    body: validated,
-  });
+  const data = await request<PaymentCheckoutPayload | { payment: PaymentCheckoutPayload }>(
+    '/payments/verify',
+    {
+      method: 'POST',
+      body: validated,
+    }
+  );
   if (data && typeof data === 'object' && 'payment' in data) {
     return data.payment;
   }

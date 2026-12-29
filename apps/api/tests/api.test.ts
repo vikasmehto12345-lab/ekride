@@ -1022,4 +1022,125 @@ describe('@ekride/api comprehensive integration & security suite', () => {
       else delete process.env.PAYMENT_GATEWAY;
     }
   });
+
+  it('City zone lock, radius circle fence, ON/OFF toggle, city filter, audit log & webhook guard', async () => {
+    // 1. Appoint City Head + Lock exclusively to Dalsinghsarai (10 km radius)
+    const upsertRes = await req('/admin/zones/upsert', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        city: 'Dalsinghsarai',
+        centerLat: 25.6687,
+        centerLng: 85.8368,
+        serviceRadiusKm: 10,
+        isActive: true,
+        isLocked: true,
+        lockExclusive: true,
+        cityHeadName: 'Rajesh Kumar',
+        cityHeadPhone: '+919876543211',
+      },
+    });
+    assert.equal(upsertRes.status, 200);
+    assert.equal(upsertRes.data.data.cityHeadName, 'Rajesh Kumar');
+    assert.equal(upsertRes.data.data.lockExclusive, true);
+
+    // 2. Booking outside locked city fails with 403 CITY_LOCKED
+    const blockedOutside = await req('/bookings/create', {
+      method: 'POST',
+      token: customerToken,
+      body: {
+        serviceType: 'bike',
+        vehicleType: 'bike_standard',
+        city: 'Bengaluru',
+        pickup: { address: 'Indiranagar, Bengaluru', lat: 12.9784, lng: 77.6408 },
+        drop: { address: 'Koramangala, Bengaluru', lat: 12.9352, lng: 77.6245 },
+        paymentMethod: 'upi',
+      },
+    });
+    assert.equal(blockedOutside.status, 403);
+    assert.equal(blockedOutside.data.error.code, 'CITY_LOCKED');
+
+    // 3. Booking inside Dalsinghsarai 10km circle succeeds
+    const insideBooking = await req('/bookings/create', {
+      method: 'POST',
+      token: customerToken,
+      body: {
+        serviceType: 'bike',
+        vehicleType: 'bike_standard',
+        city: 'Dalsinghsarai',
+        pickup: { address: 'Dalsinghsarai Chowk', lat: 25.6687, lng: 85.8368 },
+        drop: { address: 'Dalsinghsarai Station', lat: 25.675, lng: 85.845 },
+        paymentMethod: 'upi',
+      },
+    });
+    assert.equal(insideBooking.status, 201);
+    const dalsingBookingId = insideBooking.data.data.id;
+
+    // 4. Turn Dalsinghsarai OFF -> fare estimate returns 403 CITY_DISABLED
+    const offRes = await req('/admin/zones/toggle', {
+      method: 'POST',
+      token: adminToken,
+      body: { city: 'Dalsinghsarai', isActive: false },
+    });
+    assert.equal(offRes.status, 200);
+
+    const disabledEstimate = await req('/fare/estimate', {
+      method: 'POST',
+      token: customerToken,
+      body: {
+        serviceType: 'bike',
+        vehicleType: 'bike_standard',
+        city: 'Dalsinghsarai',
+        pickup: { address: 'Dalsinghsarai Chowk', lat: 25.6687, lng: 85.8368 },
+        drop: { address: 'Dalsinghsarai Station', lat: 25.675, lng: 85.845 },
+      },
+    });
+    assert.equal(disabledEstimate.status, 403);
+    assert.equal(disabledEstimate.data.error.code, 'CITY_DISABLED');
+
+    // Restore Dalsinghsarai ON and release exclusive lock
+    const restoreRes = await req('/admin/zones/toggle', {
+      method: 'POST',
+      token: adminToken,
+      body: { city: 'Dalsinghsarai', isActive: true, lockExclusive: false },
+    });
+    assert.equal(restoreRes.status, 200);
+
+    // 5. Create payment -> returns checkoutUrl & zero key exposure in API JSON, resumable via /payments/booking/:id
+    const payCreate = await req('/payments/create', {
+      method: 'POST',
+      token: customerToken,
+      body: {
+        bookingId: dalsingBookingId,
+        amount: insideBooking.data.data.estimatedFare,
+        method: 'upi',
+      },
+    });
+    assert.equal(payCreate.status, 201);
+    assert(typeof payCreate.data.data.checkoutUrl === 'string' && payCreate.data.data.checkoutUrl.includes('/payments/checkout/'));
+    assert.equal(payCreate.data.data.razorpayKeyId, undefined);
+
+    const resumePay = await req(`/payments/booking/${dalsingBookingId}`, {
+      token: customerToken,
+    });
+    assert.equal(resumePay.status, 200);
+    assert.equal(resumePay.data.data.id, payCreate.data.data.id);
+
+    // 6. Webhook rejects bad signature or fails closed if webhook secret not set
+    const badWebhook = await req('/payments/webhook/razorpay', {
+      method: 'POST',
+      headers: { 'x-razorpay-signature': 'forged_webhook_sig' },
+      body: { event: 'payment.captured', payload: {} },
+    });
+    assert(badWebhook.status === 400 || badWebhook.status === 503);
+
+    // 7. Admin dashboard filtered by ?city=Dalsinghsarai returns filtered bookings + auditLogs
+    const dashRes = await req('/admin/dashboard?city=Dalsinghsarai', {
+      token: adminToken,
+    });
+    assert.equal(dashRes.status, 200);
+    assert.equal(dashRes.data.data.activeCityFilter, 'Dalsinghsarai');
+    assert(dashRes.data.data.recentBookings.every((b: { city: string }) => b.city === 'Dalsinghsarai'));
+    assert(Array.isArray(dashRes.data.data.auditLogs) && dashRes.data.data.auditLogs.length >= 2);
+  });
 });

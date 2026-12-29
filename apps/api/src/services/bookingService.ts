@@ -14,6 +14,7 @@ import { nowIso, roundMoney, withTransaction } from '../db';
 import { badRequest, conflict, notFound, tooManyRequests } from '../errors';
 import { hydrateBooking } from './mappers';
 import { computeFare } from './pricingService';
+import { enforceCityZoneRulesSync } from './zoneService';
 
 function generateBookingCode(): string {
   const num = crypto.randomInt(100000, 999999);
@@ -62,6 +63,12 @@ export function createBookingRecord(
 ): BookingRecord {
   const now = nowIso();
   const helperCount = payload.serviceType === 'truck' ? payload.truck?.helperCount ?? 0 : 0;
+
+  enforceCityZoneRulesSync(ctx.db, {
+    city: payload.city,
+    pickup: payload.pickup,
+    drop: payload.drop,
+  });
 
   const { pricing, truckVehicle, coupon, breakdown } = computeFare(ctx.db, {
     city: payload.city,

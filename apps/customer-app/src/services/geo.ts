@@ -89,9 +89,20 @@ async function searchPlacesPhoton(query: string): Promise<PlaceSuggestion[]> {
   }
 }
 
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const searchCache = new Map<string, { expiresAt: number; data: PlaceSuggestion[] }>();
+const reverseCache = new Map<string, { expiresAt: number; data: { address: string; city: string } }>();
+const routeCache = new Map<string, { expiresAt: number; data: RouteSummary }>();
+
 export async function searchPlaces(query: string): Promise<PlaceSuggestion[]> {
   const trimmed = query.trim();
   if (trimmed.length < 3) return [];
+
+  const cacheKey = trimmed.toLowerCase();
+  const cached = searchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
 
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&limit=6&q=${encodeURIComponent(
@@ -129,20 +140,33 @@ export async function searchPlaces(query: string): Promise<PlaceSuggestion[]> {
             };
           })
           .filter((v): v is PlaceSuggestion => v !== null);
-        if (mapped.length > 0) return mapped;
+        if (mapped.length > 0) {
+          searchCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: mapped });
+          return mapped;
+        }
       }
     }
   } catch {
     // Fall through to Photon fallback
   }
 
-  return searchPlacesPhoton(trimmed);
+  const fallbackResults = await searchPlacesPhoton(trimmed);
+  if (fallbackResults.length > 0) {
+    searchCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: fallbackResults });
+  }
+  return fallbackResults;
 }
 
 export async function reverseGeocode(
   lat: number,
   lng: number
 ): Promise<{ address: string; city: string }> {
+  const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const cached = reverseCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&lat=${lat}&lon=${lng}`;
     const res = await fetch(url, { headers: DEFAULT_HEADERS });
@@ -158,7 +182,9 @@ export async function reverseGeocode(
     const shortAddr = data.display_name
       ? data.display_name.split(',').slice(0, 3).join(',').trim()
       : `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    return { address: shortAddr, city };
+    const result = { address: shortAddr, city };
+    reverseCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, data: result });
+    return result;
   } catch {
     return { address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, city: 'India' };
   }
@@ -168,6 +194,12 @@ export async function fetchRouteAndDistance(
   pickup: { lat: number; lng: number },
   drop: { lat: number; lng: number }
 ): Promise<RouteSummary> {
+  const routeKey = `${pickup.lat.toFixed(4)},${pickup.lng.toFixed(4)}->${drop.lat.toFixed(4)},${drop.lng.toFixed(4)}`;
+  const cached = routeCache.get(routeKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   const straightKm = haversineKm(pickup, drop);
   const fallback: RouteSummary = {
     distanceKm: Number((straightKm * 1.25).toFixed(2)),
@@ -196,11 +228,13 @@ export async function fetchRouteAndDistance(
       lat,
       lng,
     ]);
-    return {
+    const summary: RouteSummary = {
       distanceKm: Math.max(0.5, Number((route.distance / 1000).toFixed(2))),
       durationMin: Math.max(2, Math.round(route.duration / 60)),
       coordinates: coords.length >= 2 ? coords : fallback.coordinates,
     };
+    routeCache.set(routeKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: summary });
+    return summary;
   } catch {
     return fallback;
   }

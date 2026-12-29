@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TrackingEvent, UserRole } from '@ekride/shared';
+import type { AppCache } from './cache';
 import type { AppConfig } from './config';
 
 export interface DispatchOfferRecord {
@@ -25,6 +26,7 @@ export interface TrackingHub {
 export interface AppContext {
   db: DatabaseSync;
   config: AppConfig;
+  cache: AppCache;
   trackingHub: TrackingHub;
   dispatchOffers: Map<string, DispatchOfferRecord>;
   wsTickets: Map<string, WsTicketRecord>;

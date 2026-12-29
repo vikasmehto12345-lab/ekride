@@ -42,8 +42,10 @@ import {
   createPayment,
   findCaptain,
   getBooking,
+  getBookingPayment,
   submitRating,
   verifyPayment,
+  type PaymentCheckoutPayload,
 } from '../services/api';
 import { EkrideMap } from '../components/EkrideMap';
 import { fetchRouteAndDistance } from '../services/geo';
@@ -108,18 +110,10 @@ export function LiveTrackingScreen({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
     booking?.paymentMethod ?? 'upi'
   );
-  const [createdPayment, setCreatedPayment] = useState<
-    (PaymentRecord & {
-      razorpayKeyId?: string;
-      amountPaise?: number;
-      upiIntentUrl?: string;
-    }) | null
-  >(null);
+  const [createdPayment, setCreatedPayment] = useState<PaymentCheckoutPayload | null>(null);
   const [showRazorpayModal, setShowRazorpayModal] = useState(false);
   const [gatewayPaymentId, setGatewayPaymentId] = useState('');
-  const [gatewaySignature, setGatewaySignature] = useState(
-    IS_DEV ? 'ekride_sig_verified' : ''
-  );
+  const [gatewaySignature, setGatewaySignature] = useState('');
 
   // Rating state
   const [ratingScore, setRatingScore] = useState(5);
@@ -161,11 +155,33 @@ export function LiveTrackingScreen({
     }
   }, [booking?.id, booking?.paymentMethod]);
 
+  useEffect(() => {
+    if (!booking?.id || booking.paymentStatus === 'paid') {
+      if (booking?.paymentStatus === 'paid') {
+        setCreatedPayment(null);
+      }
+      return;
+    }
+    void getBookingPayment(booking.id)
+      .then((existing) => {
+        if (existing) {
+          setCreatedPayment(existing);
+        }
+      })
+      .catch(() => {});
+  }, [booking?.id, booking?.paymentStatus]);
+
   const refreshBookingState = useCallback(async () => {
     if (!booking?.id) return;
     try {
-      const latest = await getBooking(booking.id);
+      const [latest, latestPayment] = await Promise.all([
+        getBooking(booking.id),
+        getBookingPayment(booking.id).catch(() => null),
+      ]);
       onBookingUpdated(latest);
+      if (latestPayment) {
+        setCreatedPayment(latestPayment);
+      }
     } catch {
       // Non-fatal background refresh
     }
@@ -274,30 +290,39 @@ export function LiveTrackingScreen({
     setError(null);
     setLoadingAction(true);
     try {
-      const payment = (await createPayment({
+      const payment = await createPayment({
         bookingId: booking.id,
         amount: amountDue,
         currency: booking.currency || 'INR',
         method: paymentMethod,
-      })) as PaymentRecord & {
-        razorpayKeyId?: string;
-        amountPaise?: number;
-        upiIntentUrl?: string;
-      };
+      });
       setCreatedPayment(payment);
-      if (IS_DEV && payment.status !== 'paid') {
-        setGatewayPaymentId(`pay_${payment.id.slice(0, 8)}`);
-      }
-      if (payment.status !== 'paid' && payment.method !== 'cash' && payment.method !== 'wallet') {
+      if (
+        payment.status !== 'paid' &&
+        payment.method !== 'cash' &&
+        payment.method !== 'wallet' &&
+        payment.checkoutUrl
+      ) {
         setShowRazorpayModal(true);
       }
       setInfoMessage(
         payment.status === 'paid'
           ? `Payment completed (${payment.method.toUpperCase()})`
-          : `Payment initiated (${payment.status.toUpperCase()}). Complete checkout to verify.`
+          : `Payment ready (${payment.status.toUpperCase()}). Complete checkout to verify.`
       );
       await refreshBookingState();
     } catch (err) {
+      if (err instanceof ApiClientError && err.status === 409) {
+        const existing = await getBookingPayment(booking.id).catch(() => null);
+        if (existing) {
+          setCreatedPayment(existing);
+          if (existing.checkoutUrl && existing.status !== 'paid' && existing.method !== 'cash') {
+            setShowRazorpayModal(true);
+          }
+          setInfoMessage(`Resumed checkout (${existing.status.toUpperCase()}).`);
+          return;
+        }
+      }
       setError(err instanceof ApiClientError ? err.message : 'Payment creation failed');
     } finally {
       setLoadingAction(false);
@@ -326,17 +351,15 @@ export function LiveTrackingScreen({
         setShowRazorpayModal(false);
         setLoadingAction(true);
         try {
-          const verified = await verifyPayment({
-            paymentId: createdPayment.id,
-            gatewayOrderId:
-              msg.razorpay_order_id ||
-              createdPayment.gatewayOrderId ||
-              `order_${createdPayment.id.slice(0, 8)}`,
-            gatewayPaymentId:
-              msg.razorpay_payment_id || `pay_${createdPayment.id.slice(0, 8)}`,
-            gatewaySignature: msg.razorpay_signature || 'rzp_test_verified',
-          });
-          setCreatedPayment(verified);
+          if (msg.razorpay_order_id && msg.razorpay_payment_id && msg.razorpay_signature) {
+            const verified = await verifyPayment({
+              paymentId: createdPayment.id,
+              gatewayOrderId: msg.razorpay_order_id,
+              gatewayPaymentId: msg.razorpay_payment_id,
+              gatewaySignature: msg.razorpay_signature,
+            });
+            setCreatedPayment(verified);
+          }
           setInfoMessage('Payment verified & auto-settled to Captain!');
           await refreshBookingState();
         } catch (err) {
@@ -352,6 +375,10 @@ export function LiveTrackingScreen({
 
   const handleVerifyPayment = async () => {
     if (!createdPayment || !IS_DEV) return;
+    if (!gatewaySignature.trim()) {
+      setError('Enter gateway signature for manual dev verification');
+      return;
+    }
     setError(null);
     setLoadingAction(true);
     try {
@@ -359,7 +386,7 @@ export function LiveTrackingScreen({
         paymentId: createdPayment.id,
         gatewayOrderId: createdPayment.gatewayOrderId || `order_${createdPayment.id.slice(0, 8)}`,
         gatewayPaymentId: gatewayPaymentId.trim() || `pay_${createdPayment.id.slice(0, 8)}`,
-        gatewaySignature: gatewaySignature.trim() || 'ekride_sig_verified',
+        gatewaySignature: gatewaySignature.trim(),
       });
       setCreatedPayment(verified);
       setInfoMessage(`Payment verified: ${verified.status.toUpperCase()}`);
@@ -783,7 +810,13 @@ export function LiveTrackingScreen({
                     <>
                       <TouchableOpacity
                         style={styles.primaryButton}
-                        onPress={() => setShowRazorpayModal(true)}
+                        onPress={() => {
+                          if (createdPayment.checkoutUrl) {
+                            setShowRazorpayModal(true);
+                          } else {
+                            void handleCreatePayment();
+                          }
+                        }}
                         disabled={loadingAction}
                       >
                         <CreditCard size={16} color="#FFFFFF" />
@@ -815,7 +848,7 @@ export function LiveTrackingScreen({
               )}
 
               <Modal
-                visible={showRazorpayModal && Boolean(createdPayment)}
+                visible={showRazorpayModal && Boolean(createdPayment?.checkoutUrl)}
                 animationType="slide"
                 onRequestClose={() => setShowRazorpayModal(false)}
               >
@@ -840,9 +873,18 @@ export function LiveTrackingScreen({
                       </Text>
                     </TouchableOpacity>
                   </View>
-                  {createdPayment ? (
+                  {createdPayment?.checkoutUrl ? (
                     <WebView
-                      originWhitelist={['*']}
+                      originWhitelist={[
+                        'https://*',
+                        'http://localhost:*',
+                        'http://10.0.2.2:*',
+                        'upi://*',
+                        'tez://*',
+                        'phonepe://*',
+                        'paytmmp://*',
+                        'bhim://*',
+                      ]}
                       javaScriptEnabled
                       domStorageEnabled
                       onMessage={(e) => void handleRazorpayMessage(e)}
@@ -858,70 +900,17 @@ export function LiveTrackingScreen({
                           void Linking.openURL(u);
                           return false;
                         }
-                        return true;
+                        if (
+                          u.startsWith('https://') ||
+                          u.startsWith('about:blank') ||
+                          (IS_DEV &&
+                            (u.startsWith('http://localhost:') || u.startsWith('http://10.0.2.2:')))
+                        ) {
+                          return true;
+                        }
+                        return false;
                       }}
-                      source={{
-                        html: `<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-</head>
-<body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8fafc;">
-  <div style="text-align:center;padding:24px;">
-    <h3 style="margin-bottom:8px;color:#0f172a;">Opening Razorpay Checkout...</h3>
-    <p style="color:#64748b;font-size:14px;">Amount: INR ${amountDue.toFixed(2)}</p>
-    <button onclick="openRzp()" style="margin-top:12px;background:#2563eb;color:#fff;border:none;padding:12px 20px;border-radius:10px;font-weight:700;font-size:15px;">Pay Now</button>
-  </div>
-  <script>
-    function openRzp() {
-      var orderId = ${JSON.stringify(
-        createdPayment.gatewayOrderId && createdPayment.gatewayOrderId.startsWith('order_')
-          ? createdPayment.gatewayOrderId
-          : ''
-      )};
-      var options = {
-        key: ${JSON.stringify(
-          createdPayment.razorpayKeyId ||
-            process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID ||
-            'rzp_test_UHwddT7n7f0BAl'
-        )},
-        amount: ${Math.round(amountDue * 100)},
-        currency: ${JSON.stringify(booking.currency || 'INR')},
-        name: "Ekride",
-        description: ${JSON.stringify(`Booking #${booking.bookingCode}`)},
-        theme: { color: "#059669" },
-        handler: function (response) {
-          window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: "razorpay_success",
-            razorpay_payment_id: response.razorpay_payment_id || "",
-            razorpay_order_id: response.razorpay_order_id || "",
-            razorpay_signature: response.razorpay_signature || "rzp_test_verified"
-          }));
-        },
-        modal: {
-          ondismiss: function () {
-            window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({ type: "razorpay_dismiss" }));
-          }
-        }
-      };
-      if (orderId && orderId.length > 14) {
-        options.order_id = orderId;
-      }
-      var rzp = new Razorpay(options);
-      rzp.on('payment.failed', function (resp) {
-        window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({
-          type: "razorpay_error",
-          description: (resp && resp.error && resp.error.description) || "Payment failed"
-        }));
-      });
-      rzp.open();
-    }
-    window.onload = function() { setTimeout(openRzp, 300); };
-  </script>
-</body>
-</html>`,
-                      }}
+                      source={{ uri: createdPayment.checkoutUrl }}
                     />
                   ) : null}
                 </View>

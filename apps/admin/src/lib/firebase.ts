@@ -2,31 +2,54 @@ import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 
-export const FIREBASE_APPLET_CONFIG = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyChtzdg_4PNHISoWUxR58hv-PKSXdYby7s',
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || 'ardent-mark-dlhpf.firebaseapp.com',
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'ardent-mark-dlhpf',
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || 'ardent-mark-dlhpf.firebasestorage.app',
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '328117386234',
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || '1:328117386234:web:741f71e6546e6437810243',
-  firestoreDatabaseId: process.env.NEXT_PUBLIC_FIRESTORE_DATABASE_ID || 'ekride-db',
-};
+export interface FirebaseRuntimeConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  firestoreDatabaseId?: string;
+}
 
+let cachedConfig: FirebaseRuntimeConfig | null = null;
 let cachedApp: FirebaseApp | null = null;
 
-export function getFirebaseApp(): FirebaseApp {
+async function resolveFirebaseConfig(): Promise<FirebaseRuntimeConfig> {
+  if (cachedConfig) return cachedConfig;
+
+  const res = await fetch('/api/auth/firebase-config', { cache: 'no-store' });
+  const json = (await res.json().catch(() => null)) as
+    | { success: boolean; data?: FirebaseRuntimeConfig }
+    | null;
+
+  if (!res.ok || !json?.success || !json.data?.apiKey) {
+    throw new Error('Firebase configuration could not be loaded from server');
+  }
+
+  cachedConfig = json.data;
+  return cachedConfig;
+}
+
+export async function getFirebaseAppAsync(): Promise<FirebaseApp> {
   if (cachedApp) return cachedApp;
   const apps = getApps();
-  cachedApp = apps.length > 0 ? apps[0] : initializeApp(FIREBASE_APPLET_CONFIG);
+  if (apps.length > 0) {
+    cachedApp = apps[0];
+    return cachedApp;
+  }
+  const cfg = await resolveFirebaseConfig();
+  cachedApp = initializeApp(cfg);
   return cachedApp;
 }
 
-export function getFirebaseAuthClient(): Auth {
-  return getAuth(getFirebaseApp());
+export async function getFirebaseAuthClient(): Promise<Auth> {
+  return getAuth(await getFirebaseAppAsync());
 }
 
-export function getFirebaseFirestoreClient(): Firestore {
-  return getFirestore(getFirebaseApp(), FIREBASE_APPLET_CONFIG.firestoreDatabaseId);
+export async function getFirebaseFirestoreClient(): Promise<Firestore> {
+  const cfg = await resolveFirebaseConfig();
+  return getFirestore(await getFirebaseAppAsync(), cfg.firestoreDatabaseId || 'ekride-db');
 }
 
 export async function signInWithGooglePopup(): Promise<string> {
@@ -35,7 +58,7 @@ export async function signInWithGooglePopup(): Promise<string> {
     window.location.replace(target);
     throw new Error('Redirecting to localhost for Google Sign-In...');
   }
-  const auth = getFirebaseAuthClient();
+  const auth = await getFirebaseAuthClient();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);

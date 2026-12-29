@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CreditCard,
+  Globe,
   LayoutDashboard,
   LifeBuoy,
   Loader2,
@@ -21,19 +22,21 @@ import type { AdminBookingItem, AdminDashboardPayload } from '@/types/admin';
 import { AdminLoginGate } from '@/components/AdminLoginGate';
 import { BookingsTab } from '@/components/BookingsTab';
 import { CaptainKycTab } from '@/components/CaptainKycTab';
+import { CityZonesTab } from '@/components/CityZonesTab';
 import { KpiOverview } from '@/components/KpiOverview';
 import { PaymentsTab } from '@/components/PaymentsTab';
 import { PricingCouponsTab } from '@/components/PricingCouponsTab';
 import { SupportTab } from '@/components/SupportTab';
 import { TrackingDrawer } from '@/components/TrackingDrawer';
 
-type DashboardTab = 'operations' | 'kyc' | 'pricing' | 'payments' | 'support';
+type DashboardTab = 'operations' | 'zones' | 'kyc' | 'pricing' | 'payments' | 'support';
 
 export default function AdminDashboardPage() {
   const [sessionUser, setSessionUser] = useState<AuthUser | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
   const [dashboard, setDashboard] = useState<AdminDashboardPayload | null>(null);
+  const [selectedCity, setSelectedCity] = useState<string>('all');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<DashboardTab>('operations');
@@ -56,7 +59,7 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await adminApi.getDashboard();
+      const data = await adminApi.getDashboard(selectedCity);
       setDashboard(data);
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
@@ -71,7 +74,7 @@ export default function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, selectedCity]);
 
   useEffect(() => {
     let active = true;
@@ -131,6 +134,12 @@ export default function AdminDashboardPage() {
       label: 'Live Bookings & Map',
       icon: LayoutDashboard,
       count: dashboard?.metrics.activeBookings,
+    },
+    {
+      id: 'zones',
+      label: 'City Zones & Locks',
+      icon: Globe,
+      count: dashboard?.cityZones?.length,
     },
     {
       id: 'kyc',
@@ -256,7 +265,26 @@ export default function AdminDashboardPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                <MapPin className="h-3.5 w-3.5 text-emerald-600" />
+                <select
+                  aria-label="Filter dashboard by city"
+                  value={selectedCity}
+                  onChange={(e) => setSelectedCity(e.target.value)}
+                  className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All Cities</option>
+                  {(dashboard?.cities ?? ['Dalsinghsarai', 'Samastipur', 'Bengaluru']).map(
+                    (c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    )
+                  )}
+                </select>
+              </label>
+
               <button
                 type="button"
                 onClick={fetchDashboard}
@@ -371,6 +399,15 @@ export default function AdminDashboardPage() {
                     onTrackBooking={(booking) => setTrackingBooking(booking)}
                   />
                 </div>
+              )}
+
+              {activeTab === 'zones' && (
+                <CityZonesTab
+                  zones={dashboard.cityZones ?? []}
+                  auditLogs={dashboard.auditLogs ?? []}
+                  onRefresh={fetchDashboard}
+                  onNotify={notify}
+                />
               )}
 
               {activeTab === 'kyc' && (

@@ -731,5 +731,65 @@ export function seedDatabase(db: DatabaseSync): void {
       now,
       now
     );
+
+    ensureDefaultCityZones(db);
   });
+}
+
+export function ensureDefaultCityZones(db: DatabaseSync): void {
+  const now = nowIso();
+  const defaults = [
+    {
+      id: '00000000-0000-4000-8601-000000000001',
+      city: 'Dalsinghsarai',
+      centerLat: 25.6687,
+      centerLng: 85.8368,
+      serviceRadiusKm: 15,
+      isActive: 1,
+      isLocked: 0,
+      lockExclusive: 0,
+    },
+    {
+      id: '00000000-0000-4000-8601-000000000002',
+      city: 'Samastipur',
+      centerLat: 25.8629,
+      centerLng: 85.781,
+      serviceRadiusKm: 20,
+      isActive: 1,
+      isLocked: 0,
+      lockExclusive: 0,
+    },
+    {
+      id: '00000000-0000-4000-8601-000000000003',
+      city: 'Bengaluru',
+      centerLat: 12.9716,
+      centerLng: 77.5946,
+      serviceRadiusKm: 35,
+      isActive: 1,
+      isLocked: 0,
+      lockExclusive: 0,
+    },
+  ];
+
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO city_zones (
+      id, city, center_lat, center_lng, service_radius_km,
+      is_active, is_locked, lock_exclusive, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const z of defaults) {
+    insert.run(
+      z.id,
+      z.city,
+      z.centerLat,
+      z.centerLng,
+      z.serviceRadiusKm,
+      z.isActive,
+      z.isLocked,
+      z.lockExclusive,
+      now,
+      now
+    );
+  }
 }

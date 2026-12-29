@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { z } from 'zod';
 import {
   createPaymentSchema,
   verifyPaymentSchema,
@@ -26,7 +27,162 @@ export function createPaymentRouter(ctx: AppContext): Router {
   const router = Router();
   const requireAuth = createRequireAuth(ctx);
 
-  const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim() || 'rzp_test_UHwddT7n7f0BAl';
+  const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+
+  function signCheckoutToken(paymentId: string, expMs: number): string {
+    const payload = `${paymentId}:${expMs}`;
+    const sig = crypto
+      .createHmac('sha256', ctx.config.jwtAccessSecret)
+      .update(payload)
+      .digest('hex');
+    return `${expMs}.${sig}`;
+  }
+
+  function verifyCheckoutToken(paymentId: string, rawToken: string): boolean {
+    const parts = rawToken.split('.');
+    if (parts.length !== 2) return false;
+    const expMs = Number(parts[0]);
+    if (!Number.isFinite(expMs) || expMs < Date.now()) return false;
+    const expectedSig = crypto
+      .createHmac('sha256', ctx.config.jwtAccessSecret)
+      .update(`${paymentId}:${expMs}`)
+      .digest('hex');
+    return safeTimingEqualHex(expectedSig, parts[1]);
+  }
+
+  function buildCheckoutUrls(
+    req: import('express').Request,
+    paymentId: string,
+    gatewayOrderId: string | null,
+    amount: number,
+    currency: string,
+    bookingCode: string,
+    method: PaymentMethod
+  ): { checkoutUrl?: string; upiIntentUrl?: string } {
+    if (method === 'cash' || method === 'wallet') return {};
+    const host = req.get('host');
+    const proto =
+      req.headers['x-forwarded-proto']?.toString().split(',')[0].trim() || req.protocol || 'https';
+    const token = signCheckoutToken(paymentId, Date.now() + 15 * 60_000);
+    const checkoutUrl = host
+      ? `${proto}://${host}/payments/checkout/${paymentId}?token=${encodeURIComponent(token)}`
+      : undefined;
+    const merchantVpa = process.env.EKRIDE_UPI_VPA?.trim() || 'ekride@razorpay';
+    const upiIntentUrl = `upi://pay?pa=${encodeURIComponent(merchantVpa)}&pn=Ekride&am=${amount.toFixed(
+      2
+    )}&cu=${currency.toUpperCase()}&tn=${encodeURIComponent(
+      `Ekride ${bookingCode}`
+    )}&tr=${encodeURIComponent(gatewayOrderId || paymentId)}`;
+    return { checkoutUrl, upiIntentUrl };
+  }
+
+  function finalizeAndSettlePayment(
+    paymentId: string,
+    gatewayOrderId: string,
+    gatewayPaymentId: string,
+    gatewaySignature: string,
+    now: string
+  ) {
+    return withTransaction(ctx.db, () => {
+      const row = ctx.db
+        .prepare('SELECT * FROM payments WHERE id = ?')
+        .get(paymentId) as Record<string, unknown> | undefined;
+      if (!row) {
+        throw notFound('Payment not found');
+      }
+      if (String(row.status) === 'paid') {
+        return mapPayment(row);
+      }
+
+      ctx.db
+        .prepare(
+          `UPDATE payments
+           SET status = 'paid', gateway_order_id = ?, gateway_payment_id = ?,
+               gateway_signature = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(gatewayOrderId, gatewayPaymentId, gatewaySignature, now, paymentId);
+
+      if (row.booking_id) {
+        const bookingId = String(row.booking_id);
+        ctx.db
+          .prepare(
+            `UPDATE bookings SET payment_status = 'paid', payment_method = ?, updated_at = ? WHERE id = ?`
+          )
+          .run(String(row.method), now, bookingId);
+
+        const bRow = ctx.db
+          .prepare(
+            'SELECT captain_id, booking_code, city, service_type, vehicle_type FROM bookings WHERE id = ?'
+          )
+          .get(bookingId) as
+          | {
+              captain_id: string | null;
+              booking_code: string;
+              city: string;
+              service_type: string;
+              vehicle_type: string;
+            }
+          | undefined;
+
+        if (bRow?.captain_id) {
+          const capUser = ctx.db
+            .prepare('SELECT user_id FROM captains WHERE id = ?')
+            .get(bRow.captain_id) as { user_id: string } | undefined;
+          if (capUser) {
+            const existingEarning = ctx.db
+              .prepare(
+                `SELECT id FROM wallet_transactions WHERE booking_id = ? AND category = 'trip_earning' LIMIT 1`
+              )
+              .get(bookingId);
+            if (!existingEarning) {
+              const pricingRow = ctx.db
+                .prepare(
+                  `SELECT platform_commission_pct FROM city_pricing
+                   WHERE LOWER(city) = LOWER(?) AND service_type = ? AND vehicle_type = ? LIMIT 1`
+                )
+                .get(bRow.city, bRow.service_type, bRow.vehicle_type) as
+                | { platform_commission_pct: number }
+                | undefined;
+              const commissionPct = pricingRow?.platform_commission_pct ?? 15;
+              const captainNet = roundMoney(Number(row.amount) * (1 - commissionPct / 100));
+              if (captainNet > 0) {
+                const capWallet = ensureWallet(ctx.db, capUser.user_id);
+                const after = roundMoney(capWallet.balance + captainNet);
+                ctx.db
+                  .prepare('UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?')
+                  .run(after, now, capWallet.id);
+                ctx.db
+                  .prepare(
+                    `INSERT INTO wallet_transactions (
+                      id, wallet_id, booking_id, payment_id, tx_type, category, amount,
+                      balance_before, balance_after, status, reference_id, description, created_at
+                    ) VALUES (?, ?, ?, ?, 'credit', 'trip_earning', ?, ?, ?, 'completed', ?, ?, ?)`
+                  )
+                  .run(
+                    crypto.randomUUID(),
+                    capWallet.id,
+                    bookingId,
+                    paymentId,
+                    captainNet,
+                    capWallet.balance,
+                    after,
+                    bRow.booking_code,
+                    `Auto-settled online trip payout (${100 - commissionPct}% after ${commissionPct}% fee)`,
+                    now
+                  );
+              }
+            }
+          }
+        }
+      }
+
+      const updatedRow = ctx.db
+        .prepare('SELECT * FROM payments WHERE id = ?')
+        .get(paymentId) as Record<string, unknown>;
+      return mapPayment(updatedRow);
+    });
+  }
 
   router.post(
     '/payments/create',
@@ -123,24 +279,58 @@ export function createPaymentRouter(ctx: AppContext): Router {
             if (rzpJson.id) realRazorpayOrderId = rzpJson.id;
           }
         } catch {
-          // Fall back to deterministic order ID if Razorpay API unreachable
+          // Fall back if Razorpay API unreachable
         }
       }
 
       const payment = withTransaction(ctx.db, () => {
         const existingActive = ctx.db
           .prepare(
-            `SELECT id, status FROM payments
+            `SELECT * FROM payments
              WHERE booking_id = ? AND status IN ('pending', 'authorized', 'paid')
              LIMIT 1`
           )
-          .get(body.bookingId) as { id: string; status: string } | undefined;
+          .get(body.bookingId) as Record<string, unknown> | undefined;
 
         if (existingActive) {
-          throw conflict(
-            `An active or paid payment (${existingActive.status}) already exists for this booking`,
-            'PAYMENT_ALREADY_EXISTS'
-          );
+          const st = String(existingActive.status);
+          if (st !== 'pending' || String(existingActive.method) === method) {
+            throw conflict(
+              `An active or paid payment (${st}) already exists for this booking`,
+              'PAYMENT_ALREADY_EXISTS'
+            );
+          }
+
+          if (method !== 'wallet') {
+            const nextOrderId =
+              String(existingActive.gateway_order_id || '').startsWith('order_') &&
+              !isCash &&
+              realRazorpayOrderId
+                ? realRazorpayOrderId
+                : existingActive.gateway_order_id
+                  ? String(existingActive.gateway_order_id)
+                  : realRazorpayOrderId || `order_${crypto.randomBytes(6).toString('hex')}`;
+            ctx.db
+              .prepare(
+                `UPDATE payments SET method = ?, gateway_provider = ?, gateway_order_id = ?, updated_at = ? WHERE id = ?`
+              )
+              .run(method, isCash ? 'cash' : 'razorpay', nextOrderId, now, String(existingActive.id));
+
+            const freshRow = ctx.db
+              .prepare('SELECT * FROM payments WHERE id = ?')
+              .get(String(existingActive.id)) as Record<string, unknown>;
+            const mapped = mapPayment(freshRow);
+            const urls = buildCheckoutUrls(
+              req,
+              mapped.id,
+              mapped.gatewayOrderId,
+              authoritativeAmount,
+              String(booking.currency),
+              booking.booking_code,
+              method
+            );
+            return { ...mapped, amountPaise, ...urls };
+          }
         }
 
         const paymentId = crypto.randomUUID();
@@ -239,24 +429,283 @@ export function createPaymentRouter(ctx: AppContext): Router {
           unknown
         >;
         const mapped = mapPayment(row);
-        const merchantVpa = process.env.EKRIDE_UPI_VPA?.trim() || 'ekride@razorpay';
-        const upiIntentUrl = isCash
-          ? undefined
-          : `upi://pay?pa=${encodeURIComponent(merchantVpa)}&pn=Ekride&am=${authoritativeAmount.toFixed(
-              2
-            )}&cu=${String(booking.currency).toUpperCase()}&tn=${encodeURIComponent(
-              `Ekride ${booking.booking_code}`
-            )}&tr=${encodeURIComponent(mapped.gatewayOrderId || paymentId)}`;
+        const urls = buildCheckoutUrls(
+          req,
+          mapped.id,
+          mapped.gatewayOrderId,
+          authoritativeAmount,
+          String(booking.currency),
+          booking.booking_code,
+          method
+        );
 
         return {
           ...mapped,
-          razorpayKeyId: isCash ? undefined : razorpayKeyId,
           amountPaise,
-          upiIntentUrl,
+          ...urls,
         };
       });
 
       sendSuccess(res, payment, 201, 'Payment initiated');
+    })
+  );
+
+  router.get(
+    '/payments/booking/:bookingId',
+    requireAuth(),
+    asyncHandler((req, res) => {
+      const bookingId = parseSchema(z.string().uuid(), req.params.bookingId);
+      const user = req.authUser!;
+
+      const booking = ctx.db
+        .prepare('SELECT id, booking_code, customer_id, currency FROM bookings WHERE id = ?')
+        .get(bookingId) as
+        | { id: string; booking_code: string; customer_id: string; currency: string }
+        | undefined;
+      if (!booking) {
+        throw notFound('Booking not found');
+      }
+      const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+      if (!isAdmin && booking.customer_id !== user.id) {
+        throw forbidden('Not authorized to view payment for this booking');
+      }
+
+      const row = ctx.db
+        .prepare('SELECT * FROM payments WHERE booking_id = ? ORDER BY created_at DESC LIMIT 1')
+        .get(bookingId) as Record<string, unknown> | undefined;
+
+      if (!row) {
+        sendSuccess(res, null);
+        return;
+      }
+
+      const mapped = mapPayment(row);
+      const urls =
+        mapped.status === 'pending'
+          ? buildCheckoutUrls(
+              req,
+              mapped.id,
+              mapped.gatewayOrderId,
+              mapped.amount,
+              mapped.currency,
+              booking.booking_code,
+              mapped.method
+            )
+          : {};
+      sendSuccess(res, { ...mapped, ...urls });
+    })
+  );
+
+  router.get(
+    '/payments/checkout/:paymentId',
+    asyncHandler((req, res) => {
+      const paymentId = parseSchema(z.string().uuid(), req.params.paymentId);
+      const token = typeof req.query.token === 'string' ? req.query.token : '';
+      if (!verifyCheckoutToken(paymentId, token)) {
+        res.status(401).send('Checkout session expired. Return to Ekride app and tap Pay again.');
+        return;
+      }
+
+      const row = ctx.db
+        .prepare(
+          `SELECT p.*, b.booking_code FROM payments p
+           LEFT JOIN bookings b ON b.id = p.booking_id
+           WHERE p.id = ? LIMIT 1`
+        )
+        .get(paymentId) as Record<string, unknown> | undefined;
+      if (!row) {
+        res.status(404).send('Payment not found');
+        return;
+      }
+
+      if (!razorpayKeyId) {
+        res.status(503).send('Razorpay gateway is not configured on the server.');
+        return;
+      }
+
+      const amountPaise = Math.round(Number(row.amount) * 100);
+      const orderId = row.gateway_order_id ? String(row.gateway_order_id) : '';
+      const bookingCode = row.booking_code ? String(row.booking_code) : paymentId.slice(0, 8);
+      const currency = String(row.currency || 'INR');
+      const completePath = `/payments/checkout/${paymentId}/complete?token=${encodeURIComponent(token)}`;
+
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self' https://checkout.razorpay.com https://api.razorpay.com; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com;"
+      );
+      res.type('html').send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ekride Checkout</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8fafc;">
+  <div style="text-align:center;padding:24px;max-width:340px;">
+    <h2 style="margin-bottom:8px;color:#0f172a;">Ekride Secure Checkout</h2>
+    <p id="status" style="color:#64748b;font-size:14px;">Amount: ${currency} ${Number(row.amount).toFixed(2)}</p>
+    <button onclick="openRzp()" style="margin-top:12px;background:#059669;color:#fff;border:none;padding:12px 22px;border-radius:10px;font-weight:700;font-size:15px;">Open Razorpay / UPI</button>
+  </div>
+  <script>
+    function notifyRN(payload) {
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+      }
+    }
+    function openRzp() {
+      var orderId = ${JSON.stringify(orderId.startsWith('order_') ? orderId : '')};
+      var options = {
+        key: ${JSON.stringify(razorpayKeyId)},
+        amount: ${amountPaise},
+        currency: ${JSON.stringify(currency)},
+        name: "Ekride",
+        description: ${JSON.stringify(`Booking #${bookingCode}`)},
+        theme: { color: "#059669" },
+        handler: async function (response) {
+          document.getElementById('status').innerText = 'Verifying payment...';
+          try {
+            var res = await fetch(${JSON.stringify(completePath)}, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                gatewayOrderId: response.razorpay_order_id || orderId,
+                gatewayPaymentId: response.razorpay_payment_id,
+                gatewaySignature: response.razorpay_signature
+              })
+            });
+            var data = await res.json();
+            if (res.ok && data.success) {
+              document.getElementById('status').innerText = 'Payment verified & settled!';
+              notifyRN({ type: 'razorpay_paid' });
+            } else {
+              notifyRN({ type: 'razorpay_error', description: (data && data.message) || 'Verification failed' });
+            }
+          } catch (e) {
+            notifyRN({ type: 'razorpay_error', description: 'Network error verifying payment' });
+          }
+        },
+        modal: {
+          ondismiss: function () {
+            notifyRN({ type: 'razorpay_dismiss' });
+          }
+        }
+      };
+      if (orderId && orderId.length > 14) {
+        options.order_id = orderId;
+      }
+      var rzp = new Razorpay(options);
+      rzp.on('payment.failed', function (resp) {
+        notifyRN({ type: 'razorpay_error', description: (resp && resp.error && resp.error.description) || 'Payment failed' });
+      });
+      rzp.open();
+    }
+    window.onload = function() { setTimeout(openRzp, 250); };
+  </script>
+</body>
+</html>`);
+    })
+  );
+
+  router.post(
+    '/payments/checkout/:paymentId/complete',
+    asyncHandler((req, res) => {
+      const paymentId = parseSchema(z.string().uuid(), req.params.paymentId);
+      const token = typeof req.query.token === 'string' ? req.query.token : '';
+      if (!verifyCheckoutToken(paymentId, token)) {
+        throw forbidden('Checkout session expired');
+      }
+
+      const completeSchema = z.object({
+        gatewayOrderId: z.string().trim().min(3),
+        gatewayPaymentId: z.string().trim().min(3),
+        gatewaySignature: z.string().trim().min(6),
+      });
+      const body = parseSchema(completeSchema, req.body);
+
+      const row = ctx.db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) throw notFound('Payment not found');
+      if (!row.gateway_order_id || String(row.gateway_order_id) !== body.gatewayOrderId) {
+        throw badRequest('Gateway order ID mismatch', 'GATEWAY_ORDER_MISMATCH');
+      }
+
+      const hasRealSecret =
+        Boolean(ctx.config.razorpayKeySecret) &&
+        !ctx.config.razorpayKeySecret.toLowerCase().startsWith('replace-with');
+      if (ctx.config.isStrictNonDev && !hasRealSecret) {
+        throw serviceUnavailable(
+          'Razorpay Key Secret not configured',
+          'PAYMENT_GATEWAY_MISCONFIGURED'
+        );
+      }
+
+      const hmacSecret = hasRealSecret ? ctx.config.razorpayKeySecret : 'ekride-mock-dev-secret';
+      const expectedSig = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${body.gatewayOrderId}|${body.gatewayPaymentId}`)
+        .digest('hex');
+
+      if (!safeTimingEqualHex(expectedSig, body.gatewaySignature)) {
+        throw badRequest('Invalid Razorpay signature', 'INVALID_SIGNATURE');
+      }
+
+      const verified = finalizeAndSettlePayment(
+        paymentId,
+        body.gatewayOrderId,
+        body.gatewayPaymentId,
+        body.gatewaySignature,
+        nowIso()
+      );
+      sendSuccess(res, verified, 200, 'Payment verified & settled');
+    })
+  );
+
+  router.post(
+    '/payments/webhook/razorpay',
+    asyncHandler((req, res) => {
+      const signature = req.headers['x-razorpay-signature'];
+      const webhookSecret =
+        process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || ctx.config.razorpayKeySecret;
+
+      if (!webhookSecret || webhookSecret.toLowerCase().startsWith('replace-with')) {
+        throw serviceUnavailable('Webhook secret not configured', 'WEBHOOK_NOT_CONFIGURED');
+      }
+      if (typeof signature !== 'string' || !signature) {
+        throw badRequest('Missing X-Razorpay-Signature header', 'MISSING_WEBHOOK_SIGNATURE');
+      }
+
+      const rawBody =
+        (req as import('express').Request & { rawBody?: Buffer }).rawBody ??
+        Buffer.from(JSON.stringify(req.body ?? {}));
+
+      const expectedSig = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawBody)
+        .digest('hex');
+      if (!safeTimingEqualHex(expectedSig, signature)) {
+        throw badRequest('Invalid webhook signature', 'INVALID_WEBHOOK_SIGNATURE');
+      }
+
+      const event = req.body as {
+        event?: string;
+        payload?: {
+          payment?: { entity?: { id?: string; order_id?: string } };
+        };
+      };
+
+      const orderId = event.payload?.payment?.entity?.order_id;
+      const rzpPayId = event.payload?.payment?.entity?.id;
+      if (orderId && rzpPayId && (event.event === 'payment.captured' || event.event === 'order.paid')) {
+        const row = ctx.db
+          .prepare('SELECT id FROM payments WHERE gateway_order_id = ? LIMIT 1')
+          .get(orderId) as { id: string } | undefined;
+        if (row) {
+          finalizeAndSettlePayment(row.id, orderId, rzpPayId, signature, nowIso());
+        }
+      }
+
+      sendSuccess(res, { received: true }, 200, 'Webhook processed');
     })
   );
 
@@ -279,142 +728,54 @@ export function createPaymentRouter(ctx: AppContext): Router {
         );
       }
 
-      const verified = withTransaction(ctx.db, () => {
-        const row = ctx.db
-          .prepare('SELECT * FROM payments WHERE id = ?')
-          .get(body.paymentId) as Record<string, unknown> | undefined;
+      const row = ctx.db
+        .prepare('SELECT * FROM payments WHERE id = ?')
+        .get(body.paymentId) as Record<string, unknown> | undefined;
 
-        if (!row) {
-          throw notFound('Payment not found');
-        }
+      if (!row) {
+        throw notFound('Payment not found');
+      }
 
-        const isAdmin = user.role === 'admin' || user.role === 'super_admin';
-        if (!isAdmin && String(row.user_id) !== user.id) {
-          throw forbidden('Not authorized to verify this payment');
-        }
+      const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+      if (!isAdmin && String(row.user_id) !== user.id) {
+        throw forbidden('Not authorized to verify this payment');
+      }
 
-        if (String(row.method) === 'cash') {
-          throw badRequest('Cash payments cannot be verified via gateway endpoint', 'INVALID_PAYMENT_METHOD');
-        }
+      if (String(row.method) === 'cash') {
+        throw badRequest('Cash payments cannot be verified via gateway endpoint', 'INVALID_PAYMENT_METHOD');
+      }
 
-        if (String(row.status) === 'paid') {
-          return mapPayment(row);
-        }
+      if (String(row.status) === 'paid') {
+        sendSuccess(res, mapPayment(row), 200, 'Payment verified & settled');
+        return;
+      }
 
-        if (!row.gateway_order_id || String(row.gateway_order_id) !== body.gatewayOrderId) {
-          throw badRequest('Gateway order ID mismatch', 'GATEWAY_ORDER_MISMATCH');
-        }
+      if (!row.gateway_order_id || String(row.gateway_order_id) !== body.gatewayOrderId) {
+        throw badRequest('Gateway order ID mismatch', 'GATEWAY_ORDER_MISMATCH');
+      }
 
-        const hmacSecret =
-          ctx.config.isStrictNonDev ||
-          (ctx.config.paymentGateway !== 'mock' && hasRealSecret)
-            ? ctx.config.razorpayKeySecret
-            : 'ekride-mock-dev-secret';
+      const hmacSecret =
+        ctx.config.isStrictNonDev ||
+        (ctx.config.paymentGateway !== 'mock' && hasRealSecret)
+          ? ctx.config.razorpayKeySecret
+          : 'ekride-mock-dev-secret';
 
-        const expectedSig = crypto
-          .createHmac('sha256', hmacSecret)
-          .update(`${body.gatewayOrderId}|${body.gatewayPaymentId}`)
-          .digest('hex');
+      const expectedSig = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${body.gatewayOrderId}|${body.gatewayPaymentId}`)
+        .digest('hex');
 
-        if (!safeTimingEqualHex(expectedSig, body.gatewaySignature)) {
-          throw badRequest('Invalid payment gateway signature', 'INVALID_SIGNATURE');
-        }
+      if (!safeTimingEqualHex(expectedSig, body.gatewaySignature)) {
+        throw badRequest('Invalid payment gateway signature', 'INVALID_SIGNATURE');
+      }
 
-        ctx.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'paid', gateway_order_id = ?, gateway_payment_id = ?,
-                 gateway_signature = ?, updated_at = ?
-             WHERE id = ?`
-          )
-          .run(
-            body.gatewayOrderId,
-            body.gatewayPaymentId,
-            body.gatewaySignature,
-            now,
-            body.paymentId
-          );
-
-        if (row.booking_id) {
-          const bookingId = String(row.booking_id);
-          ctx.db
-            .prepare(
-              `UPDATE bookings SET payment_status = 'paid', payment_method = ?, updated_at = ? WHERE id = ?`
-            )
-            .run(String(row.method), now, bookingId);
-
-          // Auto-settle Captain's commission-deducted share if booking has a captain and hasn't settled yet
-          const bRow = ctx.db
-            .prepare(
-              'SELECT captain_id, booking_code, city, service_type, vehicle_type FROM bookings WHERE id = ?'
-            )
-            .get(bookingId) as
-            | {
-                captain_id: string | null;
-                booking_code: string;
-                city: string;
-                service_type: string;
-                vehicle_type: string;
-              }
-            | undefined;
-
-          if (bRow?.captain_id) {
-            const capUser = ctx.db
-              .prepare('SELECT user_id FROM captains WHERE id = ?')
-              .get(bRow.captain_id) as { user_id: string } | undefined;
-            if (capUser) {
-              const existingEarning = ctx.db
-                .prepare(
-                  `SELECT id FROM wallet_transactions WHERE booking_id = ? AND category = 'trip_earning' LIMIT 1`
-                )
-                .get(bookingId);
-              if (!existingEarning) {
-                const pricingRow = ctx.db
-                  .prepare(
-                    `SELECT platform_commission_pct FROM city_pricing
-                     WHERE LOWER(city) = LOWER(?) AND service_type = ? AND vehicle_type = ? LIMIT 1`
-                  )
-                  .get(bRow.city, bRow.service_type, bRow.vehicle_type) as
-                  | { platform_commission_pct: number }
-                  | undefined;
-                const commissionPct = pricingRow?.platform_commission_pct ?? 15;
-                const captainNet = roundMoney(Number(row.amount) * (1 - commissionPct / 100));
-                if (captainNet > 0) {
-                  const capWallet = ensureWallet(ctx.db, capUser.user_id);
-                  const after = roundMoney(capWallet.balance + captainNet);
-                  ctx.db
-                    .prepare('UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?')
-                    .run(after, now, capWallet.id);
-                  ctx.db
-                    .prepare(
-                      `INSERT INTO wallet_transactions (
-                        id, wallet_id, booking_id, payment_id, tx_type, category, amount,
-                        balance_before, balance_after, status, reference_id, description, created_at
-                      ) VALUES (?, ?, ?, ?, 'credit', 'trip_earning', ?, ?, ?, 'completed', ?, ?, ?)`
-                    )
-                    .run(
-                      crypto.randomUUID(),
-                      capWallet.id,
-                      bookingId,
-                      body.paymentId,
-                      captainNet,
-                      capWallet.balance,
-                      after,
-                      bRow.booking_code,
-                      `Auto-settled online trip payout (${100 - commissionPct}% after ${commissionPct}% fee)`,
-                      now
-                    );
-                }
-              }
-            }
-          }
-        }
-
-        const updatedRow = ctx.db
-          .prepare('SELECT * FROM payments WHERE id = ?')
-          .get(body.paymentId) as Record<string, unknown>;
-        return mapPayment(updatedRow);
-      });
+      const verified = finalizeAndSettlePayment(
+        body.paymentId,
+        body.gatewayOrderId,
+        body.gatewayPaymentId,
+        body.gatewaySignature,
+        now
+      );
 
       sendSuccess(res, verified, 200, 'Payment verified & settled');
     })

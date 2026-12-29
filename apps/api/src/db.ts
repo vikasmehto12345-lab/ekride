@@ -432,7 +432,57 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);
+
+CREATE TABLE IF NOT EXISTS city_zones (
+  id TEXT PRIMARY KEY,
+  city TEXT NOT NULL UNIQUE,
+  center_lat REAL NOT NULL,
+  center_lng REAL NOT NULL,
+  service_radius_km REAL NOT NULL DEFAULT 15,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  is_locked INTEGER NOT NULL DEFAULT 0,
+  lock_exclusive INTEGER NOT NULL DEFAULT 0,
+  city_head_name TEXT,
+  city_head_phone TEXT,
+  city_head_email TEXT,
+  updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_city_zones_active ON city_zones(is_active, lock_exclusive);
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL,
+  admin_email TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT,
+  city TEXT,
+  details TEXT NOT NULL DEFAULT '{}',
+  ip_address TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at DESC);
 `;
+
+function initSchemaAndPragmas(db: DatabaseSync, isFileDb: boolean): DatabaseSync {
+  if (isFileDb) {
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA mmap_size = 67108864;');
+  }
+  db.exec('PRAGMA cache_size = -16000;');
+  db.exec('PRAGMA temp_store = MEMORY;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA_SQL);
+  try {
+    db.exec('ALTER TABLE captains ADD COLUMN cash_in_hand REAL NOT NULL DEFAULT 0;');
+  } catch {
+    // Column already exists
+  }
+  return db;
+}
 
 export function createDatabase(dbPath?: string): DatabaseSync {
   const target = dbPath ?? process.env.SQLITE_DB_PATH ?? './data/ekride.sqlite';
@@ -443,24 +493,14 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       enableForeignKeyConstraints: true,
       timeout: 5000,
     });
-    db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA foreign_keys = ON;');
-    db.exec(SCHEMA_SQL);
-    return db;
+    return initSchemaAndPragmas(db, true);
   }
 
   const db = new DatabaseSync(':memory:', {
     enableForeignKeyConstraints: true,
     timeout: 5000,
   });
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA_SQL);
-  try {
-    db.exec('ALTER TABLE captains ADD COLUMN cash_in_hand REAL NOT NULL DEFAULT 0;');
-  } catch {
-    // Column already exists
-  }
-  return db;
+  return initSchemaAndPragmas(db, false);
 }
 
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {

@@ -605,29 +605,46 @@ export function createAuthRouter(ctx: AppContext): Router {
 
       const email = decoded.email ? decoded.email.trim().toLowerCase() : null;
       const emailVerified = decoded.email_verified === true;
-      const now = nowIso();
-      const isBootstrapAdmin =
-        emailVerified && email === 'vikasmehto12345@gmail.com';
-
-      if (body.role === 'admin' && !isBootstrapAdmin) {
-        throw forbidden('Admin sign-in requires an authorized admin Google account', 'ADMIN_FORBIDDEN');
+      if (!email || !emailVerified) {
+        throw forbidden(
+          'A verified Google email address is required for Firebase sign-in',
+          'EMAIL_NOT_VERIFIED'
+        );
       }
 
-      const targetRole: UserRole =
-        body.role === 'captain'
-          ? 'captain'
-          : body.role === 'customer'
-            ? 'customer'
-            : isBootstrapAdmin
-              ? 'super_admin'
-              : 'customer';
+      const now = nowIso();
+      const allowedAdminEmails = new Set(
+        (process.env.ADMIN_EMAILS || 'vikasmehto12345@gmail.com')
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+      );
 
       const session = withTransaction(ctx.db, () => {
-        let userRow = email
-          ? (ctx.db.prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1').get(email) as
-              | Record<string, unknown>
-              | undefined)
-          : undefined;
+        let userRow = ctx.db
+          .prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1')
+          .get(email) as Record<string, unknown> | undefined;
+
+        const isExistingAdmin =
+          userRow !== undefined &&
+          (String(userRow.role) === 'admin' || String(userRow.role) === 'super_admin');
+        const isBootstrapAdmin = allowedAdminEmails.has(email) || isExistingAdmin;
+
+        if (body.role === 'admin' && !isBootstrapAdmin) {
+          throw forbidden(
+            'Admin sign-in requires an authorized admin Google account',
+            'ADMIN_FORBIDDEN'
+          );
+        }
+
+        const requestedRole: UserRole =
+          body.role === 'captain'
+            ? 'captain'
+            : body.role === 'customer'
+              ? 'customer'
+              : isBootstrapAdmin
+                ? 'super_admin'
+                : 'customer';
 
         let isNewUser = false;
         if (!userRow) {
@@ -646,7 +663,7 @@ export function createAuthRouter(ctx: AppContext): Router {
               syntheticPhone,
               email,
               decoded.name ?? (email ? email.split('@')[0] : 'Ekride User'),
-              targetRole,
+              requestedRole,
               decoded.picture ?? null,
               generateReferralCode(syntheticPhone),
               now,
@@ -661,6 +678,16 @@ export function createAuthRouter(ctx: AppContext): Router {
         } else {
           if (Number(userRow.is_active) !== 1) {
             throw forbidden('User account is suspended or inactive', 'ACCOUNT_INACTIVE');
+          }
+          const existingRole = String(userRow.role) as UserRole;
+          const adminRoleCompatible =
+            body.role === 'admin' &&
+            (existingRole === 'admin' || existingRole === 'super_admin');
+          if (body.role && existingRole !== requestedRole && !adminRoleCompatible) {
+            throw forbidden(
+              `Account is registered with role '${existingRole}', cannot sign in as '${requestedRole}'`,
+              'ROLE_MISMATCH'
+            );
           }
           ctx.db
             .prepare(
@@ -677,7 +704,7 @@ export function createAuthRouter(ctx: AppContext): Router {
             .get(String(userRow.id)) as Record<string, unknown>;
         }
 
-        if (targetRole === 'captain') {
+        if (String(userRow.role) === 'captain') {
           const existingCaptain = ctx.db
             .prepare('SELECT id FROM captains WHERE user_id = ? LIMIT 1')
             .get(String(userRow.id)) as { id: string } | undefined;

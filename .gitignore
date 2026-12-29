@@ -52,3 +52,6 @@ pnpm-debug.log*
 coverage/
 .DS_Store
 Thumbs.db
+
+# Server-only Firebase web runtime config (loaded dynamically via /api/auth/firebase-config)
+firebase-applet-config.json

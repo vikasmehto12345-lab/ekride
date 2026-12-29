@@ -75,3 +75,42 @@ export interface BookingDetailPayload extends BookingRecord {
     countryCode: string;
   } | null;
 }
+export interface CityZoneItem {
+  id: string;
+  city: string;
+  centerLat: number;
+  centerLng: number;
+  serviceRadiusKm: number;
+  isActive: boolean;
+  isLocked: boolean;
+  lockExclusive: boolean;
+  cityHeadName: string | null;
+  cityHeadPhone: string | null;
+  cityHeadEmail: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminAuditLogItem {
+  id: string;
+  adminId: string;
+  adminEmail: string | null;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  city: string | null;
+  details: Record<string, unknown>;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+export interface AdminCaptainItem {
+  cashInHand?: number;
+}
+
+export interface AdminDashboardPayload {
+  activeCityFilter?: string;
+  cities?: string[];
+  cityZones?: CityZoneItem[];
+  auditLogs?: AdminAuditLogItem[];
+}

@@ -220,8 +220,57 @@ export const adminApi = {
     }).catch(() => {});
   },
 
-  getDashboard() {
-    return authedFetch<AdminDashboardPayload>('/admin/dashboard');
+  getDashboard(city?: string) {
+    const qs = city && city !== 'all' ? `?city=${encodeURIComponent(city)}` : '';
+    return authedFetch<AdminDashboardPayload>(`/admin/dashboard${qs}`);
+  },
+
+  getCityZones() {
+    return authedFetch<import('@/types/admin').CityZoneItem[]>('/admin/zones');
+  },
+
+  upsertCityZone(payload: {
+    id?: string;
+    city: string;
+    centerLat: number;
+    centerLng: number;
+    serviceRadiusKm: number;
+    isActive: boolean;
+    isLocked: boolean;
+    lockExclusive: boolean;
+    cityHeadName?: string | null;
+    cityHeadPhone?: string | null;
+    cityHeadEmail?: string | null;
+  }) {
+    return authedFetch<import('@/types/admin').CityZoneItem>('/admin/zones/upsert', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleCityZone(payload: {
+    zoneId?: string;
+    city?: string;
+    isActive?: boolean;
+    isLocked?: boolean;
+    lockExclusive?: boolean;
+  }) {
+    return authedFetch<import('@/types/admin').CityZoneItem>('/admin/zones/toggle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  settleCaptainCash(payload: { captainId: string; amount?: number }) {
+    return authedFetch<{
+      captainId: string;
+      previousCashInHand: number;
+      cashInHand: number;
+      unlocked: boolean;
+    }>('/admin/captain/settle-cash', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   getBookingById(id: string) {

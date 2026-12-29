@@ -182,6 +182,21 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                       {cap.isOnline ? 'Online' : 'Offline'}
                     </span>
                   </div>
+                  <div className="col-span-2 flex items-center justify-between rounded-md border border-slate-200/80 bg-white px-2.5 py-1.5">
+                    <span className="text-slate-500">Cash in Hand (Limit ₹1,000):</span>
+                    <span
+                      className={`font-mono-data font-bold ${
+                        (cap.cashInHand ?? 0) >= 1000
+                          ? 'text-rose-700'
+                          : (cap.cashInHand ?? 0) > 0
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                      }`}
+                    >
+                      ₹{(cap.cashInHand ?? 0).toFixed(0)}
+                      {(cap.cashInHand ?? 0) >= 1000 ? ' (LOCKED)' : ''}
+                    </span>
+                  </div>
                 </div>
 
                 {cap.kycRejectionReason && (
@@ -230,7 +245,35 @@ export function CaptainKycTab({ captains, onRefresh, onNotify }: CaptainKycTabPr
                 </div>
               </div>
 
-              <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+                {(cap.cashInHand ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={busyId === cap.id}
+                    onClick={async () => {
+                      setBusyId(cap.id);
+                      try {
+                        await adminApi.settleCaptainCash({ captainId: cap.id });
+                        onNotify(
+                          `Cash settled (₹0) & ID unlocked for ${cap.fullName || cap.phone}`
+                        );
+                        await onRefresh();
+                      } catch (err) {
+                        onNotify(
+                          err instanceof ApiRequestError
+                            ? err.message
+                            : 'Failed to settle captain cash',
+                          'error'
+                        );
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    Settle Cash (Reset ₹0)
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busyId === cap.id}

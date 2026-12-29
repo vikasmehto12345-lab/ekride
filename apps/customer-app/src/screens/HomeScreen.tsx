@@ -49,9 +49,11 @@ import {
   createParcelBooking,
   estimateFare,
   findCaptain,
+  getActiveZones,
   getSavedAddresses,
   getTruckVehicles,
   saveAddress,
+  type CityZoneInfo,
 } from '../services/api';
 import { EkrideMap } from '../components/EkrideMap';
 import {
@@ -212,18 +214,31 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [activeZones, setActiveZones] = useState<CityZoneInfo[]>([]);
   const farePulseAnim = useRef(new Animated.Value(1)).current;
 
   const loadAddressesAndTrucks = useCallback(async () => {
     setLoadingAddresses(true);
     setLoadingTrucks(true);
     try {
-      const [addrs, trucks] = await Promise.all([
+      const [addrs, trucks, zones] = await Promise.all([
         getSavedAddresses().catch(() => []),
         getTruckVehicles().catch(() => []),
+        getActiveZones().catch(() => []),
       ]);
       setSavedAddresses(addrs);
       setTruckVehicles(trucks);
+      setActiveZones(zones);
+      const lockedZone = zones.find((z) => z.lockExclusive && z.isActive);
+      if (lockedZone) {
+        setCity(lockedZone.city);
+        setPickupAddress(`${lockedZone.city} Center`);
+        setPickupLat(lockedZone.centerLat.toFixed(6));
+        setPickupLng(lockedZone.centerLng.toFixed(6));
+        setDropAddress(`${lockedZone.city} Station Road`);
+        setDropLat((lockedZone.centerLat + 0.012).toFixed(6));
+        setDropLng((lockedZone.centerLng + 0.012).toFixed(6));
+      }
     } finally {
       setLoadingAddresses(false);
       setLoadingTrucks(false);
@@ -701,6 +716,29 @@ export function HomeScreen({ userPhone, userName, onBookingCreated }: HomeScreen
           <Text style={styles.infoText}>{statusMessage}</Text>
         </View>
       ) : null}
+
+      {(() => {
+        const lockedZone = activeZones.find((z) => z.lockExclusive);
+        const currentZone =
+          lockedZone ??
+          activeZones.find((z) => z.city.toLowerCase() === city.trim().toLowerCase());
+        if (!currentZone) return null;
+        return (
+          <View style={styles.infoBanner}>
+            <Text style={styles.infoText}>
+              {lockedZone
+                ? `City Lock Active: ${lockedZone.city} (${lockedZone.serviceRadiusKm} km service circle)${
+                    lockedZone.cityHeadName ? ` • Head: ${lockedZone.cityHeadName}` : ''
+                  }`
+                : `${currentZone.city} Service Zone: ${
+                    currentZone.isActive
+                      ? `Active (${currentZone.serviceRadiusKm} km radius)`
+                      : 'Currently Paused'
+                  }`}
+            </Text>
+          </View>
+        );
+      })()}
 
       {/* Interactive Map + Place Search + Auto Distance & Fare */}
       <View style={styles.card}>

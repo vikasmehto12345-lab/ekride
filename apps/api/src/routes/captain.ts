@@ -277,6 +277,46 @@ export function createCaptainRouter(ctx: AppContext): Router {
     })
   );
 
+  router.get(
+    '/captain/kyc/:docId/file',
+    requireAuth('captain', 'admin', 'super_admin'),
+    asyncHandler((req, res) => {
+      const user = req.authUser!;
+      const docId = parseSchema(z.string().uuid(), req.params.docId);
+
+      const docRow = ctx.db
+        .prepare(
+          `SELECT d.*, c.user_id as captain_user_id
+           FROM captain_kyc_docs d
+           JOIN captains c ON c.id = d.captain_id
+           WHERE d.id = ? LIMIT 1`
+        )
+        .get(docId) as
+        | { id: string; file_key: string; mime_type: string; captain_user_id: string }
+        | undefined;
+
+      if (!docRow) {
+        throw notFound('KYC document not found');
+      }
+
+      const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+      if (!isAdmin && docRow.captain_user_id !== user.id) {
+        throw forbidden('Not authorized to access this KYC document');
+      }
+
+      const uploadRoot = path.resolve(ctx.config.uploadDir);
+      const targetPath = path.resolve(uploadRoot, docRow.file_key);
+      if (!targetPath.startsWith(uploadRoot + path.sep) || !fs.existsSync(targetPath)) {
+        throw notFound('KYC document file not stored locally');
+      }
+
+      res.setHeader('Content-Type', docRow.mime_type);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(targetPath);
+    })
+  );
+
   router.post(
     '/captain/online-toggle',
     requireAuth('captain', 'admin', 'super_admin'),

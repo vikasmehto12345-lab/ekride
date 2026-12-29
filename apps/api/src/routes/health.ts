@@ -15,11 +15,12 @@ export function createHealthRouter(ctx: AppContext): Router {
       dbUp = false;
     }
 
-    const payload: HealthCheckResponse = {
+    const payload: HealthCheckResponse & { cacheMode: string } = {
       status: dbUp ? 'ok' : 'degraded',
       service: '@ekride/api',
       timestamp: nowIso(),
       uptimeSeconds: Math.floor(process.uptime()),
+      cacheMode: ctx.cache.getMode(),
       dependencies: {
         database: dbUp ? 'up' : 'down',
         cache: 'up',
