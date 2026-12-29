@@ -116,10 +116,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="apks-latest"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-apks/*.apk --clobber
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-apks/*.apk --clobber -R "${{ github.repository }}"
           else
             gh release create "$TAG" release-apks/*.apk \
+              -R "${{ github.repository }}" \
               --title "Ekride Android APKs (Customer & Captain)" \
               --notes "Auto-built release APKs connected to https://ekride-api-328117386234.asia-southeast1.run.app"
           fi
