@@ -10,6 +10,7 @@ permissions:
   contents: write
 
 env:
+  NODE_ENV: production
   EXPO_PUBLIC_API_URL: https://ekride-api-328117386234.asia-southeast1.run.app
   EXPO_PUBLIC_WS_URL: wss://ekride-api-328117386234.asia-southeast1.run.app
 
@@ -59,7 +60,9 @@ jobs:
 
       - name: Prebuild Android native project
         working-directory: ${{ matrix.app.dir }}
-        run: npx expo prebuild --platform android --no-install
+        run: |
+          npx expo prebuild --platform android --no-install
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.main='index.ts';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
 
       - name: Build Android Release APK
         working-directory: ${{ matrix.app.dir }}/android
